@@ -95,7 +95,8 @@ def build_data(request: GenerationRequest) -> dict[str, Any]:
         },
         "limits": {
             "max_words": max_words_for_reference(
-                sum(len(p.split()) for p in request.reference_paragraphs)
+                sum(len(p.split()) for p in request.reference_paragraphs),
+                request.step_position,
             ),
             "max_words_per_paragraph": MAX_PARAGRAPH_WORDS,
         },

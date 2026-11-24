@@ -41,6 +41,7 @@ from app.modules.personalization.api_service import (
 from app.modules.personalization.budget import AllowAllLimiter
 from app.modules.personalization.fake_model import FakeModel
 from app.modules.personalization.jit import GenerationRunner, RunnerConfig
+from app.modules.personalization.ports import MalformedOutput
 from app.modules.personalization.previews import PreviewRunner
 from app.modules.personalization.repository import GenerationDb
 from app.modules.personalization.schemas import (
@@ -939,6 +940,38 @@ class TestGenerationSql:
             "WHERE workspace_id=%s AND kind='GENERATION'",
             w.ws,
         ) == (1, 100)
+
+    def test_malformed_last_attempt_falls_back_within_database_constraints(
+        self, session_factory, su
+    ) -> None:
+        # ADR-0011 §6 (amended): a malformed answer on the final attempt delivers
+        # the reference. That attempt produced no context, so the ledger must
+        # record it as unknown (NULL), which the table's checks accept.
+        w = seed_world(su)
+        gid = add_generation(su, w, max_attempts=1)
+        model = FakeModel()
+        model._script = [MalformedOutput("not json")]
+        runner, _ = make_runner(session_factory, w, model)
+        summary = run_chunk(runner, w)
+        assert summary.fallback == 1 and summary.failed == 0
+        status, version = one(
+            su,
+            "SELECT status, renderer_version FROM messages WHERE id=%s",
+            w.message1_id,
+        )
+        assert (status, version) == ("SCHEDULED", 1)
+        assert one(
+            su,
+            "SELECT state, fallback_used, context_digest, research_status "
+            "FROM message_generations WHERE id=%s",
+            gid,
+        ) == ("SUCCEEDED", True, None, None)
+        assert one(
+            su,
+            "SELECT outcome, context_digest FROM message_generation_attempts "
+            "WHERE generation_id=%s",
+            gid,
+        ) == ("FALLBACK", None)
 
     def test_snapshot_cannot_be_rewritten_after_generation(
         self, uri, session_factory, su

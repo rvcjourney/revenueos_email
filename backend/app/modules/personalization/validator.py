@@ -132,6 +132,10 @@ class ValidationContext:
     # subject: the model's subject is discarded, so it is neither checked nor
     # counted towards anything else.
     subject_fixed: bool = False
+    # 1-based position of this email in the sequence. The length ceiling is never
+    # set below what the step's own playbook allows (email_style); None keeps the
+    # plain reference-relative ceiling (older callers, tests).
+    step_position: int | None = None
 
 
 @dataclass(frozen=True)
@@ -259,7 +263,7 @@ def validate_generation(
     ):
         flag("greeting_changed")
     if paragraphs and len(body_text.split()) > max_words_for_reference(
-        len(ctx.reference_text.split())
+        len(ctx.reference_text.split()), ctx.step_position
     ):
         flag("body_too_long")
 

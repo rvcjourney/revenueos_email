@@ -167,20 +167,46 @@ class TestValidationRetries:
         # The rejected text is never fed back, only the code.
         assert "847" not in repr(retry_request)
 
-    def test_attempts_exhausted_fails_the_message_and_never_sends(self) -> None:
+    def test_attempts_exhausted_falls_back_to_the_reference_and_sends(self) -> None:
+        # A deliverable (non-thin) lead whose generation keeps being rejected is
+        # not dropped: the reference email is delivered, the same content a
+        # thin-context lead gets (ADR-0011, amended).
         runner, store, model, clock = _build(max_attempts=2)
         model._script = [_bad_number(model), _bad_number(model)]
         _run(runner)
         clock.advance(minutes=5)
         summary = _run(runner)
-        assert summary.failed == 1
-        assert store.message["status"] == "FAILED"
-        assert store.message["terminal_reason"] == (
-            "personalization_failed:unsupported_number"
+        assert summary.fallback == 1 and summary.failed == 0
+        expected = render_step_content(
+            subject=store.step["email_subject"],
+            body_html=store.step["email_body_html"],
+            frozen_variables=FROZEN,
+            renderer_version=1,
         )
-        assert store.generation["state"] == "FAILED"
-        assert store.message.get("subject") is None  # no content ever written
+        msg = store.message
+        assert msg["status"] == "SCHEDULED"
+        assert msg["renderer_version"] == 1
+        assert msg["subject"] == expected.subject
+        assert msg["body"] == expected.body_html
+        assert store.generation["fallback_used"] is True
+        assert store.generation["state"] == "SUCCEEDED"
+        # The exhausting attempt is recorded as the fallback it produced.
+        assert store.attempts[-1]["outcome"] == "FALLBACK"
         assert model.calls == 2  # billed calls bounded by max_attempts
+
+    def test_malformed_on_the_last_attempt_falls_back_to_the_reference(self) -> None:
+        # The model answering badly on the final attempt also delivers the
+        # reference rather than dropping the lead (ADR-0011, amended).
+        runner, store, model, clock = _build(max_attempts=2)
+        model._script = [MalformedOutput("not json"), MalformedOutput("not json")]
+        _run(runner)
+        clock.advance(minutes=5)
+        summary = _run(runner)
+        assert summary.fallback == 1 and summary.failed == 0
+        assert store.message["status"] == "SCHEDULED"
+        assert store.message["renderer_version"] == 1
+        assert store.generation["fallback_used"] is True
+        assert store.attempts[-1]["outcome"] == "FALLBACK"
 
     def test_malformed_output_counts_as_a_rejected_attempt(self) -> None:
         runner, store, model, _ = _build(script=[MalformedOutput("not json")])

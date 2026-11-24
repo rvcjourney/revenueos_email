@@ -88,6 +88,15 @@ class TestStepBrief:
         assert max_words_for_reference(80) == 108
         assert max_words_for_reference(10) == 60  # a floor for very short references
 
+    def test_the_floor_is_the_step_s_own_ceiling_when_the_step_is_known(self) -> None:
+        # A deliberately short reference must not cap a per-lead email below what
+        # the step's playbook allows, or a lead with a long company name or title
+        # cannot be personalized within budget and is wrongly rejected.
+        assert max_words_for_reference(10, 1) == 100  # the intro ceiling
+        assert max_words_for_reference(10, 3) == 80  # a follow-up's ceiling
+        # The reference-relative ceiling still wins when it is the larger of the two.
+        assert max_words_for_reference(100, 1) == 135
+
 
 class TestShapeCodes:
     def test_a_well_built_email_has_no_problems(self) -> None:
@@ -191,7 +200,7 @@ class TestPerLeadPrompt:
         data = build_data(self._request())
         words = sum(len(p.split()) for p in GOOD_PARAGRAPHS)
         assert data["limits"] == {
-            "max_words": max_words_for_reference(words),
+            "max_words": max_words_for_reference(words, 1),
             "max_words_per_paragraph": MAX_PARAGRAPH_WORDS,
         }
         json.dumps(data)  # still plain JSON

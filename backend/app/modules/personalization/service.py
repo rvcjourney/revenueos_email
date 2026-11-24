@@ -81,8 +81,9 @@ class AttemptOutcome:
     failure_codes: tuple[str, ...]
     facts_used: tuple[Fact, ...]
     angle: str | None
-    context_digest: str
-    research_status: str
+    # None only for an attempts-exhausted fallback with no usable last outcome.
+    context_digest: str | None
+    research_status: str | None
     model: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
@@ -149,16 +150,8 @@ class PersonalizationService:
         )
 
         if context.thin:
-            subject, body, digest = self.render_reference(inputs)
-            return AttemptOutcome(
-                kind="FALLBACK",
-                subject=subject,
-                body_html=body,
-                content_digest=digest,
-                renderer_version=STANDARD_RENDERER_VERSION,
-                failure_codes=(),
-                facts_used=(),
-                angle=None,
+            return self._reference_outcome(
+                inputs,
                 context_digest=context.context_digest,
                 research_status=research.status,
                 research_excerpt=" ".join(research.snippets)[:500],
@@ -191,6 +184,7 @@ class PersonalizationService:
                 previous=inputs.previous,
                 require_fact_use=True,
                 subject_fixed=inputs.thread_subject is not None,
+                step_position=inputs.step_position,
             ),
         )
         output_digest = hashlib.sha256(
@@ -242,6 +236,69 @@ class PersonalizationService:
             facts_used=validation.facts_used,
             angle=result.output.angle.strip(),
             **common,
+        )
+
+    def _reference_outcome(
+        self,
+        inputs: GenerationInputs,
+        *,
+        context_digest: str | None,
+        research_status: str | None,
+        research_excerpt: str = "",
+        research_url: str | None = None,
+        model: str | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        latency_ms: int = 0,
+        output_digest: str | None = None,
+    ) -> AttemptOutcome:
+        """The reference email with ordinary variable substitution, as a FALLBACK
+        outcome. One construction for both callers (AGENTS.md: reuse authoritative
+        logic): the thin-context path below, and the attempts-exhausted path in the
+        runner."""
+        subject, body, digest = self.render_reference(inputs)
+        return AttemptOutcome(
+            kind="FALLBACK",
+            subject=subject,
+            body_html=body,
+            content_digest=digest,
+            renderer_version=STANDARD_RENDERER_VERSION,
+            failure_codes=(),
+            facts_used=(),
+            angle=None,
+            context_digest=context_digest,
+            research_status=research_status,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=latency_ms,
+            output_digest=output_digest,
+            research_excerpt=research_excerpt,
+            research_url=research_url,
+        )
+
+    def reference_fallback(
+        self, inputs: GenerationInputs, *, after: AttemptOutcome | None = None
+    ) -> AttemptOutcome:
+        """The reference email as a FALLBACK, for a deliverable lead whose bounded
+        generation attempts are exhausted (ADR-0011, amended): the lead is not
+        dropped; it gets the reference instead. `after` is the last attempt's
+        outcome, so its model/usage and research carry into the ledger and billing
+        (the model call that was just made is still charged)."""
+        return self._reference_outcome(
+            inputs,
+            # No usable last outcome (malformed or refused): its context is
+            # unknown, recorded as NULL; "" or a lowercase status would break the
+            # ledger's CHECK constraints (migration 0028).
+            context_digest=after.context_digest if after else None,
+            research_status=after.research_status if after else None,
+            research_excerpt=after.research_excerpt if after else "",
+            research_url=after.research_url if after else None,
+            model=after.model if after else None,
+            input_tokens=after.input_tokens if after else 0,
+            output_tokens=after.output_tokens if after else 0,
+            latency_ms=after.latency_ms if after else 0,
+            output_digest=after.output_digest if after else None,
         )
 
 

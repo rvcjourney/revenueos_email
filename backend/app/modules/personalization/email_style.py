@@ -158,9 +158,28 @@ def step_brief(position: int, total: int) -> StepBrief:
     return _INSIGHT
 
 
-def max_words_for_reference(reference_words: int) -> int:
-    """Ceiling for a per-lead email, relative to the reference it personalizes."""
-    return max(round(reference_words * LENGTH_SLACK), MIN_LENGTH_CEILING)
+def _step_max_words(step_position: int) -> int:
+    """The word ceiling the step's own playbook allows. Single source: the briefs
+    above. The intro allows the most; every follow-up shares one ceiling (the
+    close brief is shorter, but a slightly looser ceiling for it never rejects a
+    valid email, and never dropping a deliverable lead matters more)."""
+    return _INTRO.max_words if step_position <= 1 else _NEW_ANGLE.max_words
+
+
+def max_words_for_reference(
+    reference_words: int, step_position: int | None = None
+) -> int:
+    """Ceiling for a per-lead email, relative to the reference it personalizes.
+
+    Never below what the step's own playbook allows (when the step is known): a
+    deliberately short reference must not make a lead with a long company name or
+    title impossible to personalize within budget. The model is still told to stay
+    shorter when the reference is shorter (prompt rule 1); this only widens the
+    rejection ceiling so a legitimately sized email is not failed (ADR-0018)."""
+    floor = MIN_LENGTH_CEILING
+    if step_position is not None:
+        floor = max(floor, _step_max_words(step_position))
+    return max(round(reference_words * LENGTH_SLACK), floor)
 
 
 def shape_codes(paragraphs: Sequence[str]) -> list[str]:

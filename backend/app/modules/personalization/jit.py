@@ -344,11 +344,11 @@ class GenerationRunner:
         try:
             outcome = self._service.attempt(inputs)
         except ModelError as exc:
-            self._handle_model_error(workspace_id, item, exc, summary)
+            self._handle_model_error(workspace_id, item, exc, inputs, summary)
             return
 
         if outcome.kind == "REJECTED":
-            self._handle_rejected(workspace_id, item, outcome, summary)
+            self._handle_rejected(workspace_id, item, outcome, inputs, summary)
         else:
             self._finalize(workspace_id, item, outcome, summary)
 
@@ -475,7 +475,12 @@ class GenerationRunner:
         summary.deferred += 1
 
     def _handle_model_error(
-        self, workspace_id: UUID, item: _Item, exc: ModelError, summary: ChunkSummary
+        self,
+        workspace_id: UUID,
+        item: _Item,
+        exc: ModelError,
+        inputs: GenerationInputs,
+        summary: ChunkSummary,
     ) -> None:
         code = exc.code
         summary.count_code(code)
@@ -505,7 +510,15 @@ class GenerationRunner:
             return
 
         if isinstance(exc, (MalformedOutput, ModelRefusal)):
-            # The model answered, badly: a rejected (charged) attempt.
+            # The model answered, badly: a rejected (charged) attempt. On the last
+            # attempt, deliver the reference fallback rather than drop the lead
+            # (ADR-0011, amended) -- the exception carries no usable output, so the
+            # fallback is rendered without a prior outcome.
+            if item.attempt_count >= item.max_attempts:
+                self._deliver_reference_fallback(
+                    workspace_id, item, inputs, None, summary
+                )
+                return
             self._reject(
                 workspace_id,
                 item,
@@ -569,10 +582,16 @@ class GenerationRunner:
         workspace_id: UUID,
         item: _Item,
         outcome: AttemptOutcome,
+        inputs: GenerationInputs,
         summary: ChunkSummary,
     ) -> None:
         for code in outcome.failure_codes:
             summary.count_code(code)
+        if item.attempt_count >= item.max_attempts:
+            self._deliver_reference_fallback(
+                workspace_id, item, inputs, outcome, summary
+            )
+            return
         self._reject(
             workspace_id,
             item,
@@ -580,6 +599,31 @@ class GenerationRunner:
             summary,
             attempt_outcome="REJECTED_VALIDATION",
             outcome=outcome,
+        )
+
+    def _deliver_reference_fallback(
+        self,
+        workspace_id: UUID,
+        item: _Item,
+        inputs: GenerationInputs,
+        after: AttemptOutcome | None,
+        summary: ChunkSummary,
+    ) -> None:
+        """Bounded generation attempts are exhausted for a deliverable lead. Rather
+        than drop it (the former FAILED), deliver the reference email with ordinary
+        variable substitution -- the same content a thin-context lead gets
+        (ADR-0011, amended). `_finalize` still rechecks eligibility, so a paused,
+        suppressed or superseded message is handled exactly as for a generated one."""
+        codes = list(after.failure_codes) if after else []
+        logger.info(
+            "Personalization attempts exhausted; delivering reference fallback",
+            extra={"generation_id": str(item.generation_id), "failure_codes": codes},
+        )
+        self._finalize(
+            workspace_id,
+            item,
+            self._service.reference_fallback(inputs, after=after),
+            summary,
         )
 
     def _reject(
