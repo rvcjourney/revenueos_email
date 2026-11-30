@@ -7,7 +7,7 @@ Step	Call	Result
 1	POST /api/v1/integrations/revenueos/launch	Account, sender, leads and campaign stored; a sample email is requested
 2	GET /api/v1/workspaces/{workspace_id}/integrations/revenueos/campaigns/{campaign_id}/samples	The sample text, to read before approving (optional)
 3	POST /api/v1/workspaces/{workspace_id}/integrations/revenueos/campaigns/{campaign_id}/approve	Approved and started
-Base address: https://revenueosemial.forgegrowth.agency
+Base address: https://revenueosemail.forgegrowth.agency
 Header on every call: X-RevenueOS-Key: <your key> (plus Content-Type: application/json on step 1)
 
 workspace_id and campaign_id come from the step 1 response. Approving can also be done by a person in the app.

@@ -2,7 +2,7 @@ Understood. Here is the full reference: one API, and a payload for each case. Al
 
 The API
 
-POST https://revenueosemial.forgegrowth.agency/api/v1/integrations/revenueos/launch
+POST https://revenueosemail.forgegrowth.agency/api/v1/integrations/revenueos/launch
 X-RevenueOS-Key: <REVENUEOS_INTAKE_KEY from the server .env>
 Content-Type: application/json
 Two IDs decide which case you are in:
