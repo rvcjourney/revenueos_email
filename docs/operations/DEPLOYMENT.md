@@ -417,7 +417,7 @@ REPLY_SYNC_MAX_BACKOFF_SECONDS=3600
 
 # Open tracking (optional; off by default). All three must be set for the pixel to
 # be added. TRACKING_BASE_URL is the public address of THIS app (same origin as
-# the site, e.g. https://outly.b2botix.ai) - the pixel is served from
+# the site, e.g. https://outly.forgegrowth.agency) - the pixel is served from
 # /api/v1/t/o/..., which Caddy already routes to the backend. Use a long random
 # TRACKING_SIGNING_KEY (openssl rand -hex 32) and never change it casually:
 # tokens in emails already sent stop working.
@@ -521,7 +521,7 @@ Open `infrastructure/vps/Caddyfile.snippet` for the block to add.
 **Result on this server (checked 2026-09-24):** there is no wildcard-certificate block. Each site is
 its own explicit host block in `/etc/caddy/Caddyfile` or in a per-site file under `/etc/caddy/sites/`
 (pulled in by `import /etc/caddy/sites/*.caddy`), for example
-`supa.b2botix.ai { reverse_proxy localhost:8000 }`. Caddy obtains a certificate for each new host
+`supa.forgegrowth.agency { reverse_proxy localhost:8000 }`. Caddy obtains a certificate for each new host
 automatically on its first request, so Outly needs only its own file, `/etc/caddy/sites/outly.caddy`. Some
 files in that directory are written by an automatic deploy service (owned by `deploy-svc`); hand-made
 ones are root-owned, as Outly's should be. The global options block also imports

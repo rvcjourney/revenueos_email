@@ -19,7 +19,7 @@ touching → the existing code and tests.
 Instantly, Saleshandy, Lemlist; not a clone). Customers connect their own sending
 mailboxes (Gmail, Microsoft 365, or custom SMTP/IMAP), import leads, build email
 sequences, run campaigns, receive and manage replies, and watch deliverability and
-analytics. Production runs at `https://outly.b2botix.ai`.
+analytics. Production runs at `https://outly.forgegrowth.agency`.
 
 Primary journey:
 
