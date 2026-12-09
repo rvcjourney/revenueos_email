@@ -189,6 +189,9 @@ If it is unclear whether a migration has been applied, do not assume it is safe 
 
 Ask through the task report or inspect available project state before proceeding.
 
+- 0014 applied by hand 2026-12-08 (original check was broken; fixed in repo 2026-12-09).
+  Only its postflight check changed (per-column INSERT on provider_receipts, unsubscribe_tokens grants, all 6 policies); the grants and policies are unchanged, so the database needs nothing.
+
 ---
 
 # 9. Treat Security as a Functional Requirement

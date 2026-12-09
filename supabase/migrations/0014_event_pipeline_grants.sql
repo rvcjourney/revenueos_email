@@ -123,9 +123,34 @@ GRANT UPDATE (version) ON public.campaign_enrollments TO app_worker_general;
 GRANT SELECT ON public.unsubscribe_tokens TO app_worker_general;
 
 DO $postflight$
+DECLARE
+    col text;
+    pol text;
 BEGIN
-    IF NOT pg_catalog.has_table_privilege('app_api', 'public.provider_receipts', 'INSERT') THEN
-        RAISE EXCEPTION '0014 postcondition failed: app_api lacks INSERT on provider_receipts';
+    -- INSERT on provider_receipts is granted per column: has_table_privilege(..., 'INSERT') is false
+    -- for a column-level grant, so each granted column is checked.
+    FOREACH col IN ARRAY ARRAY[
+        'lease_expires_at', 'payload_digest', 'id', 'workspace_id', 'mailbox_id', 'provider',
+        'scope_kind', 'event_identity', 'verified_at', 'received_at', 'source_schema', 'receipt_status',
+        'lease_owner', 'lease_generation', 'retry_count', 'next_due_at', 'safe_error', 'payload_ref'
+    ] LOOP
+        IF NOT pg_catalog.has_column_privilege('app_api', 'public.provider_receipts', col, 'INSERT') THEN
+            RAISE EXCEPTION '0014 postcondition failed: app_api lacks INSERT on provider_receipts.%', col;
+        END IF;
+    END LOOP;
+    IF NOT pg_catalog.has_table_privilege('app_api', 'public.provider_receipts', 'SELECT') THEN
+        RAISE EXCEPTION '0014 postcondition failed: app_api lacks SELECT on provider_receipts';
+    END IF;
+    IF NOT pg_catalog.has_table_privilege('app_api', 'public.unsubscribe_tokens', 'SELECT') THEN
+        RAISE EXCEPTION '0014 postcondition failed: app_api lacks SELECT on unsubscribe_tokens';
+    END IF;
+    FOREACH col IN ARRAY ARRAY['revoked_at', 'version'] LOOP
+        IF NOT pg_catalog.has_column_privilege('app_api', 'public.unsubscribe_tokens', col, 'UPDATE') THEN
+            RAISE EXCEPTION '0014 postcondition failed: app_api lacks UPDATE on unsubscribe_tokens.%', col;
+        END IF;
+    END LOOP;
+    IF NOT pg_catalog.has_table_privilege('app_worker_general', 'public.unsubscribe_tokens', 'SELECT') THEN
+        RAISE EXCEPTION '0014 postcondition failed: app_worker_general lacks SELECT on unsubscribe_tokens';
     END IF;
     IF NOT pg_catalog.has_column_privilege('app_worker_general', 'public.messages', 'version', 'UPDATE') THEN
         RAISE EXCEPTION '0014 postcondition failed: app_worker_general lacks UPDATE on messages.version';
@@ -133,13 +158,19 @@ BEGIN
     IF NOT pg_catalog.has_column_privilege('app_worker_general', 'public.campaign_enrollments', 'version', 'UPDATE') THEN
         RAISE EXCEPTION '0014 postcondition failed: app_worker_general lacks UPDATE on campaign_enrollments.version';
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_policies
-        WHERE schemaname = 'public' AND tablename = 'provider_receipts'
-          AND policyname = 'provider_receipts_api_insert'
-    ) THEN
-        RAISE EXCEPTION '0014 postcondition failed: provider_receipts_api_insert missing';
-    END IF;
+    FOREACH pol IN ARRAY ARRAY[
+        'provider_receipts.provider_receipts_api_insert', 'provider_receipts.provider_receipts_api_select',
+        'safety_holds.safety_holds_api_insert', 'safety_holds.safety_holds_api_select',
+        'unsubscribe_tokens.unsubscribe_tokens_api_select', 'unsubscribe_tokens.unsubscribe_tokens_api_update'
+    ] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_policies
+            WHERE schemaname = 'public' AND tablename = pg_catalog.split_part(pol, '.', 1)
+              AND policyname = pg_catalog.split_part(pol, '.', 2)
+        ) THEN
+            RAISE EXCEPTION '0014 postcondition failed: policy % missing', pol;
+        END IF;
+    END LOOP;
 END;
 $postflight$;
 
