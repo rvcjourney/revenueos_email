@@ -385,6 +385,8 @@ Migration was not applied.
 
 Do not make the user infer whether an external operation occurred.
 
+Note: SMTP can't be reconciled; checked once, then left unconfirmed (see `docs/architecture/MESSAGE_STATE_MACHINE.md`, "Reconciliation sweep").
+
 ---
 
 # 19. When You Are Unsure

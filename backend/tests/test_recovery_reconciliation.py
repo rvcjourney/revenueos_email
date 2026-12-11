@@ -291,3 +291,103 @@ def test_reconciliation_smtp_unsupported_protocol_safe() -> None:
         )
         mock_provider.lookup_message.assert_not_called()
         mock_provider.send_message.assert_not_called()
+
+
+# --- reconcile loop: final verdicts are written once and never selected again ---
+
+
+def _row(provider: str, meta: dict) -> dict:
+    return {
+        "message_id": str(uuid.uuid4()),
+        "workspace_id": str(uuid.uuid4()),
+        "mailbox_id": str(uuid.uuid4()),
+        "rfc_message_id": "<loop@example.com>",
+        "version": 1,
+        "provider": provider,
+        "current_connection_generation": 1,
+        "attempt_id": str(uuid.uuid4()),
+        "reconciliation_metadata": meta,
+    }
+
+
+def _run(row: dict, provider: MagicMock) -> tuple[MagicMock, MagicMock]:
+    session = MagicMock()
+    session.execute.return_value.mappings.return_value.all.return_value = [row]
+    reconciler = ReconciliationService(session)
+    reconciler.repository = MagicMock()
+    reconciler.repository.get_mailbox_connection.return_value = {
+        "credential_ciphertext": b"c",
+        "nonce": b"n",
+        "encryption_key_id": "k",
+        "protected_config": {},
+    }
+    with (
+        patch.object(ProviderRegistry, "get", return_value=provider),
+        patch(
+            "app.modules.sending.reconciliation_service.decrypt_credentials",
+            return_value={"access_token": "t"},
+        ),
+    ):
+        reconciler.reconcile_unknown_messages(now=datetime.now(UTC))
+    return session, reconciler.repository
+
+
+def _stamped_meta(session: MagicMock) -> dict:
+    import json
+
+    params = [c.args[1] for c in session.execute.call_args_list if len(c.args) > 1]
+    return json.loads(next(p["meta"] for p in params if "meta" in p))
+
+
+def _lookup_provider() -> MagicMock:
+    provider = MagicMock()
+    provider.capabilities = frozenset({ProviderCapability.LOOKUP_MESSAGE})
+    provider.lookup_message.return_value = None
+    return provider
+
+
+def test_discovery_excludes_final_verdicts() -> None:
+    session = MagicMock()
+    session.execute.return_value.mappings.return_value.all.return_value = []
+    ReconciliationService(session).reconcile_unknown_messages()
+    sql = " ".join(str(c.args[0]) for c in session.execute.call_args_list)
+    assert "NOT IN ('unsupported_by_protocol', 'gave_up')" in sql
+
+
+def test_smtp_is_audited_once_and_stamped_final() -> None:
+    provider = MagicMock()
+    provider.capabilities = frozenset({ProviderCapability.SEND})
+    session, repo = _run(_row("SMTP", {}), provider)
+    assert repo.record_audit_event.call_count == 1
+    assert _stamped_meta(session)["lookup_result"] == "unsupported_by_protocol"
+    provider.send_message.assert_not_called()
+
+
+def test_repeated_not_found_writes_no_audit() -> None:
+    session, repo = _run(
+        _row("GMAIL", {"lookup_result": "not_found", "check_count": 3}),
+        _lookup_provider(),
+    )
+    repo.record_audit_event.assert_not_called()
+    assert _stamped_meta(session)["check_count"] == 4
+
+
+def test_first_not_found_is_audited() -> None:
+    _, repo = _run(_row("GMAIL", {}), _lookup_provider())
+    assert repo.record_audit_event.call_count == 1
+    assert repo.record_audit_event.call_args.kwargs["after_state"] == {
+        "lookup_result": "not_found"
+    }
+
+
+def test_not_found_gives_up_after_max_checks() -> None:
+    provider = _lookup_provider()
+    session, repo = _run(
+        _row("GMAIL", {"lookup_result": "not_found", "check_count": 19}), provider
+    )
+    meta = _stamped_meta(session)
+    assert meta["lookup_result"] == "gave_up" and meta["check_count"] == 20
+    assert repo.record_audit_event.call_args.kwargs["after_state"] == {
+        "lookup_result": "gave_up"
+    }
+    provider.send_message.assert_not_called()

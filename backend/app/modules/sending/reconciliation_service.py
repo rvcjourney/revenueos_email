@@ -22,6 +22,10 @@ from app.modules.sending.repository import (
 
 logger = logging.getLogger(__name__)
 
+# After this many inconclusive provider lookups a message is left UNKNOWN_OUTCOME
+# for good (shown as unconfirmed) instead of being looked up on every pass.
+_MAX_LOOKUP_CHECKS = 20
+
 
 class ReconciliationService:
     """Reconciles messages in UNKNOWN_OUTCOME status.
@@ -81,6 +85,10 @@ class ReconciliationService:
              AND a.message_id = m.id
              AND a.evidence_state = 'UNKNOWN'
             WHERE m.status = 'UNKNOWN_OUTCOME'
+              -- Final verdicts: never looked at again, so they cannot loop or
+              -- starve the batch (the message stays UNKNOWN_OUTCOME).
+              AND COALESCE(a.reconciliation_metadata->>'lookup_result', '')
+                  NOT IN ('unsupported_by_protocol', 'gave_up')
               {ws_clause}
             ORDER BY m.updated_at ASC
             LIMIT :limit
@@ -277,17 +285,20 @@ class ReconciliationService:
                 )
             else:
                 # Not found remotely (yet) or lookup inconclusive: keep UNKNOWN_OUTCOME
+                existing_meta = row["reconciliation_metadata"] or {}
+                if isinstance(existing_meta, str):
+                    try:
+                        existing_meta = json.loads(existing_meta)
+                    except Exception:
+                        existing_meta = {}
+                check_count = int(existing_meta.get("check_count", 0)) + 1
+                lookup_result = (
+                    "gave_up" if check_count >= _MAX_LOOKUP_CHECKS else "not_found"
+                )
                 if attempt_id:
-                    existing_meta = row["reconciliation_metadata"] or {}
-                    if isinstance(existing_meta, str):
-                        try:
-                            existing_meta = json.loads(existing_meta)
-                        except Exception:
-                            existing_meta = {}
                     updated_meta = dict(existing_meta)
-                    check_count = int(updated_meta.get("check_count", 0)) + 1
                     updated_meta["last_checked_at"] = now.isoformat()
-                    updated_meta["lookup_result"] = "not_found"
+                    updated_meta["lookup_result"] = lookup_result
                     updated_meta["check_count"] = check_count
 
                     self.session.execute(
@@ -305,13 +316,21 @@ class ReconciliationService:
                         },
                     )
 
-                self.repository.record_audit_event(
-                    workspace_id=row_ws,
-                    action="message.reconciliation_checked",
-                    target_id=row_mid,
-                    after_state={"lookup_result": "not_found"},
-                    reason="not_found_on_provider",
-                )
+                # Audit only a change of verdict, not every repeated lookup.
+                # shortcut: without an UNKNOWN attempt there is no stored verdict, so
+                # such a message is audited every pass; none exist in production today.
+                if existing_meta.get("lookup_result") != lookup_result:
+                    self.repository.record_audit_event(
+                        workspace_id=row_ws,
+                        action="message.reconciliation_checked",
+                        target_id=row_mid,
+                        after_state={"lookup_result": lookup_result},
+                        reason=(
+                            "max_lookup_checks_reached"
+                            if lookup_result == "gave_up"
+                            else "not_found_on_provider"
+                        ),
+                    )
                 counts["pending"] += 1
                 record_reconciliation(provider_name, "pending")
 
