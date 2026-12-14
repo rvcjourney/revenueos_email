@@ -867,3 +867,114 @@ def test_feedback_rewrites_the_samples_and_approval_needs_the_latest(
         )
         == v3.batch_id
     )
+
+
+def campaign_mailbox_ids(su, campaign_id: uuid.UUID) -> list[uuid.UUID]:
+    rows = su.execute(
+        "SELECT mailbox_id FROM public.campaign_mailboxes WHERE campaign_id = %s "
+        "ORDER BY allocation_position",
+        [campaign_id],
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def three_mailboxes(
+    engine, su, actor, person, client: str
+) -> tuple[dict[str, str], list[uuid.UUID]]:
+    """One workspace with three CONNECTED mailboxes; the user that opens it."""
+    user = {"email": unique_email("cam"), "workspace_name": "Acme Industries"}
+    first = None
+    for n in range(3):
+        first = launch(
+            engine,
+            actor,
+            person,
+            body(
+                f"{client}-SETUP-{n}",
+                client_reference=client,
+                user=user,
+                smtp=smtp_block(),
+            ),
+        )
+    rows = mailbox_rows(su, first.workspace_id)
+    assert [row[2] for row in rows] == ["CONNECTED"] * 3
+    return user, [row[0] for row in rows]
+
+
+def without_smtp(payload: dict[str, Any]) -> dict[str, Any]:
+    del payload["smtp"]
+    return payload
+
+
+def test_a_launch_sends_from_every_connected_mailbox(
+    engine, su, actor, smtp_ok
+) -> None:
+    """Build 2: no mailbox_ids = every CONNECTED mailbox; 3 mailboxes -> 3
+    campaign_mailboxes rows, so the engine rotates them (warm-up per mailbox)."""
+    person = auth_user(su)
+    user, boxes = three_mailboxes(engine, su, actor, person, "CLIENT-M3")
+
+    result = launch(
+        engine,
+        actor,
+        person,
+        without_smtp(body("CLIENT-M3-ALL", client_reference="CLIENT-M3", user=user)),
+    )
+
+    assert result.campaign_id is not None
+    assert result.mailbox_ids == boxes and result.mailbox_id == boxes[0]
+    assert campaign_mailbox_ids(su, result.campaign_id) == boxes
+
+
+def test_mailbox_ids_choose_the_connected_mailboxes_of_this_workspace(
+    engine, su, actor, smtp_ok
+) -> None:
+    person = auth_user(su)
+    user, boxes = three_mailboxes(engine, su, actor, person, "CLIENT-M4")
+    su.execute(
+        # The same fields the tool's own disconnect changes (generation fence).
+        "UPDATE public.mailboxes SET connection_state = 'DISCONNECTED', "
+        "connected_generation = NULL, "
+        "current_connection_generation = current_connection_generation + 1 "
+        "WHERE id = %s",
+        [boxes[1]],
+    )
+
+    two = launch(
+        engine,
+        actor,
+        person,
+        without_smtp(
+            body(
+                "CLIENT-M4-CHOSEN",
+                client_reference="CLIENT-M4",
+                user=user,
+                mailbox_ids=[
+                    str(boxes[2]),
+                    str(boxes[1]),
+                    str(boxes[0]),
+                    str(uuid.uuid4()),
+                ],
+            )
+        ),
+    )
+    # A disconnected one and an unknown id are skipped; the order is the workspace's.
+    assert campaign_mailbox_ids(su, two.campaign_id) == [boxes[0], boxes[2]]
+
+    nothing = launch(
+        engine,
+        actor,
+        person,
+        without_smtp(
+            body(
+                "CLIENT-M4-NONE",
+                client_reference="CLIENT-M4",
+                user=user,
+                mailbox_ids=[str(boxes[1])],
+            )
+        ),
+    )
+    assert nothing.campaign_id is None
+    assert nothing.start_error == (
+        "None of the given mailbox_ids is a connected mailbox of this workspace"
+    )

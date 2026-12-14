@@ -130,6 +130,10 @@ def test_payload_hash_covers_campaign_and_recipients_but_not_smtp() -> None:
     }
     assert _payload_hash(_payload()) == _payload_hash(_payload(smtp=smtp))
     assert _payload_hash(_payload()) == _payload_hash(_payload(auto_start=False))
+    # Which mailboxes send is not what is sent: a resend with other ids replays.
+    assert _payload_hash(_payload()) == _payload_hash(
+        _payload(mailbox_ids=[str(uuid.uuid4()), str(uuid.uuid4())])
+    )
     # Same people in another order or letter case are the same audience.
     two = [{"email": "A@acme.com"}, {"email": "b@acme.com"}]
     assert _payload_hash(_payload(recipients=two)) == _payload_hash(

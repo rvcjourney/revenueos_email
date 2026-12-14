@@ -84,6 +84,9 @@ class RevenueOSCampaignIntakeIn(BaseModel):
     schedule: CampaignSettingsCreateIn
     audience: AudienceSelectIn
     mailbox_id: UUID
+    # More mailboxes for the same campaign (the engine rotates them). Each is
+    # assigned after mailbox_id, in this order; a repeat is ignored.
+    mailbox_ids: list[UUID] = Field(default_factory=list, max_length=50)
 
     @field_validator("reference")
     @classmethod
@@ -203,9 +206,11 @@ class RevenueOSIntakeService:
         CampaignSettingsService(self.session).create_settings_version(
             context, campaign.id, payload.schedule
         )
-        CampaignMailboxService(self.session).assign_mailbox(
-            context, campaign.id, CampaignMailboxAssignIn(mailbox_id=payload.mailbox_id)
-        )
+        mailboxes = CampaignMailboxService(self.session)
+        for mailbox_id in dict.fromkeys([payload.mailbox_id, *payload.mailbox_ids]):
+            mailboxes.assign_mailbox(
+                context, campaign.id, CampaignMailboxAssignIn(mailbox_id=mailbox_id)
+            )
 
         stored = self.repo.get_campaign(
             workspace_id=context.workspace_id, campaign_id=campaign.id

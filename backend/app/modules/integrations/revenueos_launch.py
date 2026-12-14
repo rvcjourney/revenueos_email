@@ -119,8 +119,14 @@ class RevenueOSLaunchIn(BaseModel):
     # Omitted: the campaign reference is used, one workspace per launch.
     client_reference: str | None = Field(default=None, min_length=1, max_length=200)
     user: LaunchUserIn
-    # Omitted: the workspace's existing connected mailbox is used.
+    # Omitted: the workspace's existing connected mailboxes are used.
     smtp: SmtpConnectRequest | None = None
+    # The mailboxes the campaign sends from; the engine rotates them and paces
+    # (warms up) each one on its own. Omitted: every CONNECTED mailbox of the
+    # workspace. An id that is not a CONNECTED mailbox of this workspace is
+    # skipped. Not part of the payload hash (like smtp): which mailboxes send
+    # does not change what is sent.
+    mailbox_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=50)
     recipients: list[LaunchRecipientIn] = Field(
         min_length=1, max_length=_MAX_RECIPIENTS
     )
@@ -207,6 +213,8 @@ class RevenueOSLaunchOut(BaseModel):
     role: str
 
     mailbox_id: UUID | None = None
+    # Every mailbox the campaign was given (mailbox_id is the first).
+    mailbox_ids: list[UUID] = Field(default_factory=list)
     # null when the request carried no `smtp` block.
     mailbox_status: Literal["connected", "updated", "failed"] | None = None
     mailbox_error: str | None = None
@@ -361,15 +369,23 @@ class RevenueOSLaunchService:
             result.campaign_status = campaign["status"]
             return
 
-        mailbox_id = self._usable_mailbox(context.workspace_id, result)
-        if mailbox_id is None:
-            result.start_error = (
-                "No connected mailbox: " + result.mailbox_error
-                if result.mailbox_error
-                else "The workspace has no connected mailbox; send an smtp block"
-            )
+        mailbox_ids = self._usable_mailboxes(
+            context.workspace_id, result, payload.mailbox_ids
+        )
+        if not mailbox_ids:
+            if result.mailbox_error:
+                result.start_error = "No connected mailbox: " + result.mailbox_error
+            elif payload.mailbox_ids is None:
+                result.start_error = (
+                    "The workspace has no connected mailbox; send an smtp block"
+                )
+            else:
+                result.start_error = (
+                    "None of the given mailbox_ids is a connected mailbox "
+                    "of this workspace"
+                )
             return
-        result.mailbox_id = mailbox_id
+        result.mailbox_id, result.mailbox_ids = mailbox_ids[0], mailbox_ids
 
         list_id = self._add_recipients(context, payload, result)
         intake = RevenueOSIntakeService(self.session).store_campaign(
@@ -380,7 +396,8 @@ class RevenueOSLaunchService:
                 emails=payload.emails,
                 schedule=payload.schedule,
                 audience=AudienceSelectIn(list_ids=[list_id]),
-                mailbox_id=mailbox_id,
+                mailbox_id=mailbox_ids[0],
+                mailbox_ids=mailbox_ids,
             ),
             objective=payload.objective,
         )
@@ -419,17 +436,30 @@ class RevenueOSLaunchService:
             },
         )
 
-    def _usable_mailbox(
-        self, workspace_id: UUID, result: RevenueOSLaunchOut
-    ) -> UUID | None:
-        if result.mailbox_status in ("connected", "updated"):
-            return result.mailbox_id
-        # No smtp block, or an update that was refused: a failed update leaves
-        # the mailbox on its previous, working credentials.
-        for row in MailboxRepository(self.session).list_mailboxes(workspace_id):
-            if row["connection_state"] == "CONNECTED":
-                return UUID(str(row["id"]))
-        return None
+    def _usable_mailboxes(
+        self,
+        workspace_id: UUID,
+        result: RevenueOSLaunchOut,
+        wanted: list[UUID] | None,
+    ) -> list[UUID]:
+        """Every CONNECTED mailbox of the workspace, or only the wanted ones
+        among them; the mailbox this request just connected or updated comes
+        first and is always kept. A refused update leaves its mailbox on the
+        previous, working credentials, so it still counts while CONNECTED."""
+        just = (
+            result.mailbox_id
+            if result.mailbox_status in ("connected", "updated")
+            else None
+        )
+        connected = [
+            UUID(str(row["id"]))
+            for row in MailboxRepository(self.session).list_mailboxes(workspace_id)
+            if row["connection_state"] == "CONNECTED"
+        ]
+        keep = None if wanted is None else {*wanted, just}
+        ordered = [just] if just is not None else []
+        ordered += [m for m in connected if m != just]
+        return [m for m in ordered if keep is None or m in keep]
 
     def _add_recipients(
         self,

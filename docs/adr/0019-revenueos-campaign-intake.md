@@ -14,7 +14,7 @@ The owner's constraints: STANDARD campaigns first; the leads already exist in th
 
 ## Decision
 
-1. **One route.** `POST /api/v1/workspaces/{workspace_id}/integrations/revenueos/campaigns` accepts a campaign name and description, the emails in order with the days to wait before each, the schedule, the audience (`list_ids` / `lead_ids` of existing leads) and one `mailbox_id`, plus RevenueOS's own `reference`.
+1. **One route.** `POST /api/v1/workspaces/{workspace_id}/integrations/revenueos/campaigns` accepts a campaign name and description, the emails in order with the days to wait before each, the schedule, the audience (`list_ids` / `lead_ids` of existing leads) and one `mailbox_id` (plus optional `mailbox_ids`, assigned after it, since 2026-12-14), plus RevenueOS's own `reference`.
 2. **Composition, not a second implementation.** `RevenueOSIntakeService` (`app/modules/integrations/revenueos_intake.py`) calls `CampaignService`, `SequenceService`, `CampaignSettingsService`, `CampaignMailboxService` and `AudienceService`. Sanitizing, variable validation, workspace scoping of ids and DRAFT-only rules stay in those services.
 3. **Always a STANDARD draft.** The route cannot choose a campaign type and never activates. Hyper-personalized intake is out of scope here.
 4. **All or nothing.** The whole package is written in the request's single transaction. The audience capture task is enqueued last, so a rejected part rolls everything back and leaves no task pointing at nothing.
