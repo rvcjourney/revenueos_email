@@ -29,6 +29,7 @@ The invitation commands could not be used. They need the invited person to accep
    - A mailbox is matched by sender address within the workspace. None: connect. One: update it in place. The response reports `mailbox_id` and `mailbox_status` (`connected`, `updated`, `failed`).
    - The block is not part of the reference's identity, so the same reference may carry new SMTP details later; that is how RevenueOS changes them. Omitting the block leaves mailboxes untouched.
    - The mailbox step runs in a savepoint. A refused mailbox (wrong password, unreachable host, login already in use) is reported as `failed` with the reason and does not undo the account or workspace.
+   - `DELETE /workspaces/{workspace_id}/integrations/revenueos/mailboxes/{mailbox_id}` (2026-12-14) disconnects a mailbox RevenueOS connected (the platform's Credentials > Remove). Same key and workspace check as the other RevenueOS routes, `mailboxes.manage` as in the app, and the same `MailboxService.disconnect_mailbox`; repeating it is harmless.
 
 ## What stays manual
 

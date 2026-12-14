@@ -47,6 +47,9 @@ from app.modules.integrations.supabase_auth_admin import (
     EnsuredUser,
     SupabaseAuthAdminClient,
 )
+from app.modules.mailboxes.repository import MailboxRepository
+from app.modules.mailboxes.schemas import DisconnectResponse
+from app.modules.mailboxes.service import MailboxService
 from app.modules.personalization.schemas import ApproveIn
 
 router = APIRouter()
@@ -375,3 +378,27 @@ def revenueos_sample_feedback(
             status_code=403,
         )
     return RevenueOSApprovalService(db).feedback(context, campaign_id, payload)
+
+
+@router.delete(
+    "/integrations/revenueos/mailboxes/{mailbox_id}",
+    response_model=DisconnectResponse,
+)
+def disconnect_revenueos_mailbox(
+    mailbox_id: UUID,
+    context: WorkspaceContext = Depends(get_revenueos_context),
+    db: Session = Depends(get_db),
+) -> DisconnectResponse:
+    """Disconnect a mailbox RevenueOS connected (its Credentials page's Remove).
+    Same rule and service as Mailboxes > Disconnect; repeating it is harmless."""
+    if not has_permission(context.role_code, "mailboxes.manage"):
+        raise AppError(
+            "forbidden",
+            "You do not have permission to perform this action",
+            status_code=403,
+        )
+    return MailboxService(MailboxRepository(db)).disconnect_mailbox(
+        workspace_id=context.workspace_id,
+        user_id=context.user_id,
+        mailbox_id=mailbox_id,
+    )
