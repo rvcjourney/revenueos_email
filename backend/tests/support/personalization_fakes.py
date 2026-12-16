@@ -122,7 +122,12 @@ class FakeStore:
         }
         self.attempts: list[dict[str, Any]] = []
         self.usage: dict[str, int] = {}
-        self.tokens: dict[str, int] = {"in": 0, "out": 0}
+        self.tokens: dict[str, int] = {"in": 0, "out": 0, "cost": 0}
+        # Monthly AI budget (cost.py): micro-rupees already spent this month,
+        # the workspace's defaults JSON, and the notices recorded.
+        self.month_cost_micros = 0
+        self.defaults: dict[str, Any] = {}
+        self.notices: list[dict[str, Any]] = []
         self.previous: dict[str, Any] | None = None
         self.audits: list[dict[str, Any]] = []
         self.fail_finalize_once = False
@@ -148,6 +153,7 @@ class FakeStore:
                 self.tokens,
                 self.previews,
                 self.audits,
+                self.notices,
             )
         )
         try:
@@ -161,6 +167,7 @@ class FakeStore:
                 self.tokens,
                 self.previews,
                 self.audits,
+                self.notices,
             ) = snapshot
             raise
 
@@ -184,9 +191,21 @@ class FakeRepo:
     def refund_usage(self, *, workspace_id: Any, day: Any, kind: str) -> None:
         self.s.usage[kind] = max(0, self.s.usage.get(kind, 0) - 1)
 
-    def add_tokens(self, *, input_tokens: int, output_tokens: int, **_: Any) -> None:
+    def add_tokens(
+        self, *, input_tokens: int, output_tokens: int, cost_micros: int = 0, **_: Any
+    ) -> None:
         self.s.tokens["in"] += input_tokens
         self.s.tokens["out"] += output_tokens
+        self.s.tokens["cost"] += cost_micros
+
+    def budget_state(self, **_: Any) -> tuple[int, dict[str, Any]]:
+        return self.s.month_cost_micros + self.s.tokens["cost"], self.s.defaults
+
+    def record_budget_notice(self, *, level: str, month: str, **kw: Any) -> bool:
+        if any(n["level"] == level and n["month"] == month for n in self.s.notices):
+            return False
+        self.s.notices.append({"level": level, "month": month, **kw})
+        return True
 
     def purge_expired(self, **_: Any) -> int:
         return 0

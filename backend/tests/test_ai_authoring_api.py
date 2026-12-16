@@ -125,8 +125,10 @@ class TestAnalyzeCompany:
 
         fetcher.fetch = fetch_spy  # type: ignore[union-attr,method-assign]
         service.analyze_company(CTX, CAMPAIGN_ID, CompanyAnalysisIn(url="acme.example"))
-        assert order[0] == "commit" and "fetch" in order and order[-1] == "model"
+        assert order[0] == "commit" and "fetch" in order
         assert order.index("commit") < order.index("fetch") < order.index("model")
+        # After the model: only the short transaction recording its cost (E1a).
+        assert order[order.index("model") + 1 :] == ["commit"]
 
     def test_unknown_or_foreign_campaign_is_404(self) -> None:
         service, model = _service(None)

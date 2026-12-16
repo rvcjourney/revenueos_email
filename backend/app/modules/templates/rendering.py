@@ -92,7 +92,6 @@ _PREHEADER_STYLE = (
     "display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;"
     "font-size:1px;line-height:1px;color:transparent"
 )
-_PREHEADER_TARGET_LENGTH = 110
 
 
 def render_preheader(preheader: str | None, context_data: Mapping[str, Any]) -> str:
@@ -109,18 +108,16 @@ def inject_preheader(body_html: str, rendered_preheader: str) -> str:
     """Prepend a hidden preview-text element to an already-rendered body.
 
     Mail clients show the first visible text after the subject as inbox preview
-    text; a hidden leading element lets the sender control it. The padding of
-    zero-width/nbsp entities stops clients pulling body text in after a short
-    pre-header. Deterministic, so the content digest stays stable. An empty
-    pre-header returns the body unchanged (legacy rows hash identically).
+    text; a hidden leading element lets the sender control it. No zero-width /
+    nbsp padding after it (E1a): that filler was in every email and reads as a
+    spam signal; the body's greeting may follow the pre-header in the preview.
+    Deterministic, so the content digest stays stable. An empty pre-header
+    returns the body unchanged (legacy rows hash identically).
     """
     if not rendered_preheader:
         return body_html
     text = html.escape(rendered_preheader, quote=True)
-    padding = "&zwnj;&nbsp;" * max(
-        0, (_PREHEADER_TARGET_LENGTH - len(rendered_preheader)) // 2
-    )
-    return f'<div style="{_PREHEADER_STYLE}">{text}{padding}</div>{body_html}'
+    return f'<div style="{_PREHEADER_STYLE}">{text}</div>{body_html}'
 
 
 def render_template_content(

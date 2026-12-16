@@ -21,6 +21,11 @@ from pydantic import ValidationError
 from app.modules.campaigns.message_rendering import reply_subject
 from app.modules.personalization.budget import RpmLimiter
 from app.modules.personalization.config_schema import parse_config
+from app.modules.personalization.cost import (
+    BudgetLevel,
+    budget_level,
+    monthly_budget_rs,
+)
 from app.modules.personalization.ports import ModelError, PreviousEmail
 from app.modules.personalization.service import (
     AttemptOutcome,
@@ -53,6 +58,8 @@ class PreviewRunner:
         max_attempts: int,
         daily_preview_cap: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monthly_budget_rs: float = 100.0,
+        budget_warn_share: float = 0.8,
     ) -> None:
         self._db = db
         self._service = service
@@ -60,6 +67,8 @@ class PreviewRunner:
         self._max_attempts = max_attempts
         self._cap = daily_preview_cap
         self._clock = clock
+        self._budget_rs = monthly_budget_rs
+        self._warn_share = budget_warn_share
 
     def run_batch(
         self, *, workspace_id: UUID, campaign_id: UUID, batch_id: UUID
@@ -71,6 +80,14 @@ class PreviewRunner:
             )
             rows = repo.claim_preview_rows(
                 workspace_id=workspace_id, campaign_id=campaign_id, batch_id=batch_id
+            )
+            # The same monthly budget as sending (cost.py): samples count too.
+            spent, defaults = repo.budget_state(
+                workspace_id=workspace_id,
+                month_start=self._clock().date().replace(day=1),
+            )
+            budget = budget_level(
+                spent, monthly_budget_rs(defaults, self._budget_rs), self._warn_share
             )
             waits = (
                 repo.list_step_waits(
@@ -115,7 +132,9 @@ class PreviewRunner:
                         waits, chain_pos[member], int(row["step_position"])
                     ),
                 )
-            outcome = self._generate(workspace_id, row, objective, previous, summary)
+            outcome = self._generate(
+                workspace_id, row, objective, previous, summary, budget
+            )
             if outcome is None:
                 failed_members.add(member)
                 continue
@@ -139,6 +158,7 @@ class PreviewRunner:
         objective: Any,
         previous: PreviousEmail | None,
         summary: PreviewSummary,
+        budget: BudgetLevel = "OK",
     ) -> AttemptOutcome | None:
         retry_codes: tuple[str, ...] = ()
         last_codes: list[str] = []
@@ -177,6 +197,11 @@ class PreviewRunner:
                     else None
                 ),
             )
+            if budget == "OVER":
+                # Monthly budget reached: no model call; the sample is the reference.
+                outcome = self._service.reference_fallback(inputs)
+                self._finish_ok(workspace_id, row, outcome, summary)
+                return outcome
             try:
                 outcome = self._service.attempt(inputs)
             except ModelError as exc:
@@ -188,6 +213,12 @@ class PreviewRunner:
             if outcome.kind == "REJECTED":
                 last_codes = list(outcome.failure_codes)
                 retry_codes = outcome.failure_codes
+                if budget != "OK":
+                    # No optional rewrite: the reference, carrying this call's cost.
+                    outcome = self._service.reference_fallback(inputs, after=outcome)
+                    self._finish_ok(workspace_id, row, outcome, summary)
+                    return outcome
+                self._add_usage(workspace_id, outcome)  # a rejected call is paid too
                 continue
             self._finish_ok(workspace_id, row, outcome, summary)
             return outcome
@@ -227,8 +258,20 @@ class PreviewRunner:
                 kind="PREVIEW",
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
+                cost_micros=outcome.cost_micros,
             )
         summary.ok += 1
+
+    def _add_usage(self, workspace_id: UUID, outcome: AttemptOutcome) -> None:
+        with self._db.transaction() as repo:
+            repo.add_tokens(
+                workspace_id=workspace_id,
+                day=self._clock().date(),
+                kind="PREVIEW",
+                input_tokens=outcome.input_tokens,
+                output_tokens=outcome.output_tokens,
+                cost_micros=outcome.cost_micros,
+            )
 
     def fail_unfinished(
         self,

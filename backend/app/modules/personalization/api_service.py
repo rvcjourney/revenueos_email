@@ -31,6 +31,7 @@ from app.modules.personalization.config_schema import (
 )
 from app.modules.personalization.ports import DraftingModel
 from app.modules.personalization.reference_templates import ReferenceTemplateService
+from app.modules.personalization.repository import record_api_usage
 from app.modules.personalization.research.egress import SafeFetcher
 from app.modules.personalization.schemas import (
     ApprovalOut,
@@ -53,7 +54,6 @@ from app.modules.personalization.schemas import (
     SuggestionsOut,
 )
 from app.modules.personalization.version import CAMPAIGN_TYPE_HYPER
-
 
 
 def _draft_email_steps(steps: list[RowMapping]) -> list[RowMapping]:
@@ -242,6 +242,17 @@ class PersonalizationApiService:
             close = getattr(model, "close", None)
             if callable(close):
                 close()
+        # shortcut: a failed analysis raises before here, so its call goes unrecorded;
+        # record inside CompanyAnalyzer if that ever matters (analysis is rare).
+        record_api_usage(
+            self.session,
+            user_id=context.user_id,
+            workspace_id=context.workspace_id,
+            day=datetime.now(UTC).date(),
+            model=outcome.model,
+            input_tokens=outcome.input_tokens,
+            output_tokens=outcome.output_tokens,
+        )
         return self._analysis_out(outcome)
 
     @staticmethod

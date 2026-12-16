@@ -792,6 +792,25 @@ class TestPreviewRunner:
         assert store.previews[0]["state"] == "FAILED" and model.calls == 2
         assert "empty_subject" in store.previews[0]["failure_codes"]
 
+    def test_rejected_sample_calls_are_costed_too(self) -> None:
+        model = FakeModel()
+
+        def bad(request):
+            return GenerationOutput("", ("x",), (), "")
+
+        runner, store, model = self._runner(model, max_attempts=2)
+        model._script = [bad, bad]
+        self._run(runner)
+        assert model.calls == 2
+        assert store.tokens["cost"] == 2 * 5985  # gpt-4o-mini, 100 in / 80 out each
+
+    def test_over_the_monthly_budget_samples_are_the_reference(self) -> None:
+        runner, store, model = self._runner()
+        store.month_cost_micros = 100_000_000
+        summary = self._run(runner)
+        assert model.calls == 0 and summary.ok == 2
+        assert all(p["state"] == "OK" for p in store.previews)
+
     def test_daily_preview_cap_and_rate_limit_stop_generation(self) -> None:
         runner, store, model = self._runner(cap=0)
         self._run(runner)

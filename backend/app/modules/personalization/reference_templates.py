@@ -19,6 +19,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -61,6 +62,7 @@ from app.modules.personalization.reference_validator import (
     default_wait_days,
     validate_draft,
 )
+from app.modules.personalization.repository import record_api_usage
 from app.modules.personalization.text_utils import html_to_text
 
 logger = logging.getLogger(__name__)
@@ -166,6 +168,7 @@ class ReferenceTemplateService:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.session = session
+        self._usage: list[Any] = ["", 0, 0]
         self.settings = settings
         self._campaign_guard = campaign_guard
         self._read = sequence_reader
@@ -194,7 +197,20 @@ class ReferenceTemplateService:
         # Phase A ends: free the pooled connection before any model call.
         self.session.commit()
 
-        outcome = self._draft(plan, workspace_ref)
+        self._usage = ["", 0, 0]  # model, input tokens, output tokens of this request
+        try:
+            outcome = self._draft(plan, workspace_ref)
+        finally:
+            # Every drafting call is paid, accepted or not (E1a cost logging).
+            record_api_usage(
+                self.session,
+                user_id=context.user_id,
+                workspace_id=context.workspace_id,
+                day=datetime.now(UTC).date(),
+                model=self._usage[0],
+                input_tokens=self._usage[1],
+                output_tokens=self._usage[2],
+            )
 
         self._write(context, campaign_id, plan, outcome)
         sequence = self._sequences.get_sequence(context, campaign_id)
@@ -446,6 +462,11 @@ class ReferenceTemplateService:
                 except ModelError as exc:  # timeout, permanent
                     raise map_model_error(exc) from exc
 
+                self._usage = [
+                    result.model,
+                    self._usage[1] + result.input_tokens,
+                    self._usage[2] + result.output_tokens,
+                ]
                 validation = validate_draft(result.output, context)
                 if validation.ok:
                     return DraftOutcome(

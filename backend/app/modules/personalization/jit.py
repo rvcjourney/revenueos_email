@@ -37,6 +37,12 @@ from app.modules.campaigns.message_rendering import reply_subject
 from app.modules.campaigns.scheduling import project_into_window
 from app.modules.personalization.budget import RpmLimiter
 from app.modules.personalization.config_schema import parse_config
+from app.modules.personalization.cost import (
+    BudgetLevel,
+    budget_level,
+    monthly_budget_rs,
+    rupees,
+)
 from app.modules.personalization.ports import (
     MalformedOutput,
     ModelError,
@@ -76,6 +82,9 @@ class RunnerConfig:
     daily_generation_cap: int = 2000
     # How long before its due time a follow-up is written (the planner's lead time).
     lead_seconds: int = 3600
+    # Monthly AI budget (cost.py): the default when the workspace sets none.
+    monthly_budget_rs: float = 100.0
+    budget_warn_share: float = 0.8
 
     @classmethod
     def from_settings(cls, settings: Any) -> RunnerConfig:
@@ -85,6 +94,8 @@ class RunnerConfig:
             max_transient_errors=settings.personalization_max_transient_errors,
             daily_generation_cap=settings.personalization_daily_generation_cap,
             lead_seconds=settings.personalization_lead_time_seconds,
+            monthly_budget_rs=settings.personalization_monthly_budget_rs,
+            budget_warn_share=settings.personalization_budget_warn_share,
         )
 
 
@@ -120,6 +131,9 @@ class _Item:
     # Same-thread follow-up (ADR-0021): the subject it takes, or why it can't.
     thread_subject: str | None = None
     thread_unavailable: str | None = None
+    # The workspace's monthly AI budget when claimed: WARN = no optional rewrite,
+    # OVER = no model call (the reference email is sent).
+    budget: BudgetLevel = "OK"
 
 
 def _thread_subject(
@@ -191,6 +205,7 @@ class GenerationRunner:
         now = self._clock()
         items: list[_Item] = []
         with self._db.transaction() as repo:
+            budget = self._budget(repo, workspace_id, now)
             repo.purge_expired(workspace_id=workspace_id, limit=50)
             exhausted = repo.fail_exhausted(
                 workspace_id=workspace_id,
@@ -266,9 +281,39 @@ class GenerationRunner:
                         previous=previous,
                         thread_subject=thread_subject,
                         thread_unavailable=thread_unavailable,
+                        budget=budget,
                     )
                 )
         return items
+
+    def _budget(self, repo: Any, workspace_id: UUID, now: datetime) -> BudgetLevel:
+        """Where the workspace stands this month (once per chunk: a chunk may
+        overshoot by its own few emails). WARN / OVER notify owners and admins once
+        a month per level. A workspace under its limit is not affected at all."""
+        spent, defaults = repo.budget_state(
+            workspace_id=workspace_id, month_start=now.date().replace(day=1)
+        )
+        budget_rs = monthly_budget_rs(defaults, self._config.monthly_budget_rs)
+        level = budget_level(spent, budget_rs, self._config.budget_warn_share)
+        if level != "OK":
+            summary = (
+                f"AI email writing has used {rupees(spent)} of this month's "
+                f"Rs {budget_rs:.2f} budget. "
+                + (
+                    "The budget is reached: the approved reference emails are sent "
+                    "instead until next month. Sending continues."
+                    if level == "OVER"
+                    else "Rewrites of rejected drafts are off until next month."
+                )
+            )
+            repo.record_budget_notice(
+                workspace_id=workspace_id,
+                level=level,
+                month=now.strftime("%Y-%m"),
+                summary=summary,
+                occurred_at=now,
+            )
+        return level
 
     @staticmethod
     def _load_previous(
@@ -341,6 +386,13 @@ class GenerationRunner:
             retry_codes=item.retry_codes,
             thread_subject=item.thread_subject,
         )
+        if item.budget == "OVER":
+            # Monthly budget reached: no model call; the approved reference is sent.
+            summary.count_code("budget_reached")
+            self._finalize(
+                workspace_id, item, self._service.reference_fallback(inputs), summary
+            )
+            return
         try:
             outcome = self._service.attempt(inputs)
         except ModelError as exc:
@@ -514,7 +566,7 @@ class GenerationRunner:
             # attempt, deliver the reference fallback rather than drop the lead
             # (ADR-0011, amended) -- the exception carries no usable output, so the
             # fallback is rendered without a prior outcome.
-            if item.attempt_count >= item.max_attempts:
+            if item.attempt_count >= item.max_attempts or item.budget != "OK":
                 self._deliver_reference_fallback(
                     workspace_id, item, inputs, None, summary
                 )
@@ -587,7 +639,8 @@ class GenerationRunner:
     ) -> None:
         for code in outcome.failure_codes:
             summary.count_code(code)
-        if item.attempt_count >= item.max_attempts:
+        # From the budget's warning share on, a rejected draft is not rewritten.
+        if item.attempt_count >= item.max_attempts or item.budget != "OK":
             self._deliver_reference_fallback(
                 workspace_id, item, inputs, outcome, summary
             )
@@ -652,6 +705,7 @@ class GenerationRunner:
                 latency_ms=outcome.latency_ms if outcome else None,
                 context_digest=outcome.context_digest if outcome else None,
                 output_digest=outcome.output_digest if outcome else None,
+                cost_micros=outcome.cost_micros if outcome else None,
             )
             if outcome is not None:
                 repo.add_tokens(
@@ -660,6 +714,7 @@ class GenerationRunner:
                     kind="GENERATION",
                     input_tokens=outcome.input_tokens,
                     output_tokens=outcome.output_tokens,
+                    cost_micros=outcome.cost_micros,
                 )
             if exhausted:
                 repo.fail_generation(
@@ -830,6 +885,7 @@ class GenerationRunner:
                 latency_ms=outcome.latency_ms,
                 context_digest=outcome.context_digest,
                 output_digest=outcome.output_digest,
+                cost_micros=outcome.cost_micros,
             )
             repo.add_tokens(
                 workspace_id=workspace_id,
@@ -837,6 +893,7 @@ class GenerationRunner:
                 kind="GENERATION",
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
+                cost_micros=outcome.cost_micros,
             )
             repo.complete_generation(
                 workspace_id=workspace_id,

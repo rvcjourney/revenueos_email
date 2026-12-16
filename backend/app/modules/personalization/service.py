@@ -21,6 +21,7 @@ from app.modules.campaigns.message_rendering import (
 from app.modules.personalization.brand_layout import render_for_config
 from app.modules.personalization.config_schema import PersonalizationConfig
 from app.modules.personalization.context_builder import build_context
+from app.modules.personalization.cost import cost_micros
 from app.modules.personalization.ports import (
     Fact,
     GenerationRequest,
@@ -88,6 +89,8 @@ class AttemptOutcome:
     input_tokens: int = 0
     output_tokens: int = 0
     latency_ms: int = 0
+    # Micro-rupees of the model call behind this outcome (cost.py); 0 = no call.
+    cost_micros: int = 0
     output_digest: str | None = None
     research_excerpt: str = ""
     research_url: str | None = None
@@ -197,6 +200,9 @@ class PersonalizationService:
             "input_tokens": result.input_tokens,
             "output_tokens": result.output_tokens,
             "latency_ms": result.latency_ms,
+            "cost_micros": cost_micros(
+                result.model, result.input_tokens, result.output_tokens
+            ),
             "output_digest": output_digest,
             "research_excerpt": " ".join(research.snippets)[:500],
             "research_url": research.source_url,
@@ -250,6 +256,7 @@ class PersonalizationService:
         input_tokens: int = 0,
         output_tokens: int = 0,
         latency_ms: int = 0,
+        cost_micros: int = 0,
         output_digest: str | None = None,
     ) -> AttemptOutcome:
         """The reference email with ordinary variable substitution, as a FALLBACK
@@ -272,6 +279,7 @@ class PersonalizationService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             latency_ms=latency_ms,
+            cost_micros=cost_micros,
             output_digest=output_digest,
             research_excerpt=research_excerpt,
             research_url=research_url,
@@ -298,6 +306,7 @@ class PersonalizationService:
             input_tokens=after.input_tokens if after else 0,
             output_tokens=after.output_tokens if after else 0,
             latency_ms=after.latency_ms if after else 0,
+            cost_micros=after.cost_micros if after else 0,
             output_digest=after.output_digest if after else None,
         )
 

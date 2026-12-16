@@ -8,6 +8,7 @@ never one that spans a research fetch or a model call.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -94,6 +95,7 @@ class PersonalizationRepository:
         kind: str,
         input_tokens: int,
         output_tokens: int,
+        cost_micros: int = 0,
     ) -> None:
         self.session.execute(
             text(
@@ -101,6 +103,7 @@ class PersonalizationRepository:
                 UPDATE personalization_usage_daily
                 SET input_tokens = input_tokens + :input_tokens,
                     output_tokens = output_tokens + :output_tokens,
+                    cost_micros = cost_micros + :cost_micros,
                     updated_at = pg_catalog.transaction_timestamp()
                 WHERE workspace_id = :workspace_id AND usage_day = :day AND kind = :kind
                 """
@@ -111,12 +114,99 @@ class PersonalizationRepository:
                 "kind": kind,
                 "input_tokens": max(0, int(input_tokens)),
                 "output_tokens": max(0, int(output_tokens)),
+                "cost_micros": max(0, int(cost_micros)),
             },
         )
 
     # ------------------------------------------------------------------
     # Research cache (worker-only, per workspace, never shared)
     # ------------------------------------------------------------------
+
+    def budget_state(
+        self, *, workspace_id: UUID, month_start: date
+    ) -> tuple[int, dict[str, Any]]:
+        """(micro-rupees spent since month_start, the workspace's defaults JSON)."""
+        row = self.session.execute(
+            text(
+                """
+                SELECT
+                    (SELECT COALESCE(SUM(cost_micros), 0)
+                     FROM personalization_usage_daily
+                     WHERE workspace_id = :workspace_id AND usage_day >= :month_start
+                    ) AS spent,
+                    (SELECT defaults FROM workspaces WHERE id = :workspace_id) AS defaults
+                """
+            ),
+            {"workspace_id": str(workspace_id), "month_start": month_start},
+        ).mappings().first()
+        defaults = row["defaults"] if row else None
+        if isinstance(defaults, str):
+            try:
+                defaults = json.loads(defaults)
+            except ValueError:
+                defaults = None
+        return int(row["spent"] or 0) if row else 0, (
+            defaults if isinstance(defaults, dict) else {}
+        )
+
+    def record_budget_notice(
+        self,
+        *,
+        workspace_id: UUID,
+        level: str,
+        month: str,
+        summary: str,
+        occurred_at: datetime,
+    ) -> bool:
+        """Once per workspace, month and level (WARN / OVER): a domain event and an
+        in-app notification for every active owner and admin. True when new."""
+        event_id = self.session.execute(
+            text(
+                """
+                INSERT INTO domain_events (
+                    workspace_id, event_type, aggregate_type, aggregate_id,
+                    semantic_key, occurred_at, payload
+                ) VALUES (
+                    :workspace_id, 'personalization.budget_notice', 'workspace',
+                    :workspace_id, :semantic_key, :occurred_at,
+                    CAST(:payload AS jsonb)
+                )
+                ON CONFLICT (workspace_id, event_type, semantic_key) DO NOTHING
+                RETURNING id
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "semantic_key": f"ai-budget:{month}:{level}",
+                "occurred_at": occurred_at,
+                "payload": json.dumps({"month": month, "level": level}),
+            },
+        ).scalar()
+        if event_id is None:
+            return False
+        self.session.execute(
+            text(
+                """
+                INSERT INTO notifications (
+                    workspace_id, recipient_user_id, recipient_membership_id,
+                    source_event_id, type, summary
+                )
+                SELECT workspace_id, user_id, id, :event_id,
+                       'personalization.budget_notice', :summary
+                FROM workspace_memberships
+                WHERE workspace_id = :workspace_id AND status = 'ACTIVE'
+                  AND role_code IN ('OWNER', 'ADMIN')
+                ON CONFLICT (workspace_id, recipient_user_id, source_event_id, type)
+                DO NOTHING
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "event_id": str(event_id),
+                "summary": summary[:1000],
+            },
+        )
+        return True
 
     def get_cache(
         self, *, workspace_id: UUID, source: str, url_hash: str
@@ -378,6 +468,7 @@ class PersonalizationRepository:
         latency_ms: int | None = None,
         context_digest: str | None = None,
         output_digest: str | None = None,
+        cost_micros: int | None = None,
     ) -> None:
         self.session.execute(
             text(
@@ -386,6 +477,7 @@ class PersonalizationRepository:
                 SET outcome = :outcome, failure_codes = :failure_codes, model = :model,
                     prompt_version = :prompt_version, input_tokens = :input_tokens,
                     output_tokens = :output_tokens, latency_ms = :latency_ms,
+                    cost_micros = :cost_micros,
                     context_digest = :context_digest, output_digest = :output_digest,
                     finished_at = pg_catalog.transaction_timestamp()
                 WHERE workspace_id = :workspace_id AND generation_id = :generation_id
@@ -405,6 +497,7 @@ class PersonalizationRepository:
                 "latency_ms": latency_ms,
                 "context_digest": context_digest,
                 "output_digest": output_digest,
+                "cost_micros": cost_micros,
             },
         )
 
@@ -974,3 +1067,62 @@ class GenerationDb:
             raise
         finally:
             session.close()
+
+
+def record_api_usage(
+    session: Session,
+    *,
+    user_id: UUID,
+    workspace_id: UUID,
+    day: date,
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """The cost of interactive AI drafting / company analysis (API process, E1a):
+    one DRAFT usage row per workspace and day, in its own short transaction after
+    the request released its connection. Best effort: a failure is logged and
+    never fails the person's request (savepoint)."""
+    from app.db.context import enter_api_scope
+    from app.modules.personalization.cost import cost_micros
+
+    if input_tokens <= 0 and output_tokens <= 0:
+        return
+    try:
+        enter_api_scope(session, user_id=user_id, workspace_id=workspace_id)
+        with session.begin_nested():
+            session.execute(
+                text(
+                    """
+                    INSERT INTO personalization_usage_daily
+                        (workspace_id, usage_day, kind, units, input_tokens,
+                         output_tokens, cost_micros, updated_at)
+                    VALUES (:workspace_id, :day, 'DRAFT', 1, :input_tokens,
+                            :output_tokens, :cost_micros,
+                            pg_catalog.transaction_timestamp())
+                    ON CONFLICT (workspace_id, usage_day, kind) DO UPDATE
+                    SET units = personalization_usage_daily.units + 1,
+                        input_tokens = personalization_usage_daily.input_tokens
+                                       + EXCLUDED.input_tokens,
+                        output_tokens = personalization_usage_daily.output_tokens
+                                        + EXCLUDED.output_tokens,
+                        cost_micros = personalization_usage_daily.cost_micros
+                                      + EXCLUDED.cost_micros,
+                        updated_at = pg_catalog.transaction_timestamp()
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "day": day,
+                    "input_tokens": int(input_tokens),
+                    "output_tokens": int(output_tokens),
+                    "cost_micros": cost_micros(model, input_tokens, output_tokens),
+                },
+            )
+        session.commit()
+    except Exception:
+        session.rollback()
+        logging.getLogger(__name__).warning(
+            "Could not record AI drafting usage",
+            extra={"workspace_id": str(workspace_id)},
+        )

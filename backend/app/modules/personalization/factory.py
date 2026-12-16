@@ -136,4 +136,6 @@ def build_preview_runner(
         rpm=_rpm(settings, rpm),
         max_attempts=settings.personalization_max_attempts,
         daily_preview_cap=settings.personalization_daily_preview_cap,
+        monthly_budget_rs=settings.personalization_monthly_budget_rs,
+        budget_warn_share=settings.personalization_budget_warn_share,
     )

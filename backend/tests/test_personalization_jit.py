@@ -114,7 +114,9 @@ class TestHappyPath:
         assert store.generation["fallback_used"] is False
         assert [a["outcome"] for a in store.attempts] == ["ACCEPTED"]
         assert store.usage["GENERATION"] == 1
-        assert store.tokens == {"in": 100, "out": 80}
+        # gpt-4o-mini: (100 x 0.15 + 80 x 0.60) / 1M USD x Rs 95 = 5985 micro-rupees
+        assert store.tokens == {"in": 100, "out": 80, "cost": 5985}
+        assert store.attempts[0]["cost_micros"] == 5985
         assert model.calls == 1
 
     def test_records_the_facts_and_angle_used_for_follow_up_context(self) -> None:
@@ -397,6 +399,55 @@ class TestBudgets:
         assert summary.deferred == 1 and model.calls == 0
         assert store.generation["attempt_count"] == 0
         assert summary.codes == {"daily_cap_reached": 1}
+
+
+class TestMonthlyAiBudget:
+    """cost.py: Rs 100 a month by default; warn at 80%; at 100% the approved
+    reference email is sent, never a stop."""
+
+    def test_under_the_limit_nothing_changes_and_no_notice(self) -> None:
+        runner, store, model, _ = _build()
+        store.month_cost_micros = 79_000_000  # Rs 79 of 100
+        summary = _run(runner)
+        assert summary.generated == 1 and model.calls == 1
+        assert store.notices == []
+
+    def test_over_the_limit_sends_the_reference_without_a_model_call(self) -> None:
+        runner, store, model, _ = _build()
+        store.month_cost_micros = 100_000_000
+        summary = _run(runner)
+        assert model.calls == 0 and summary.fallback == 1
+        assert store.message["status"] == "SCHEDULED"
+        assert store.generation["fallback_used"] is True
+        assert summary.codes == {"budget_reached": 1}
+        assert [n["level"] for n in store.notices] == ["OVER"]
+
+    def test_workspace_budget_overrides_the_setting(self) -> None:
+        runner, store, model, _ = _build()
+        store.month_cost_micros = 30_000_000
+        store.defaults = {"email_engine": {"monthly_budget_rs": 25}}
+        _run(runner)
+        assert model.calls == 0 and [n["level"] for n in store.notices] == ["OVER"]
+
+    def test_warning_level_skips_the_rewrite_of_a_rejected_draft(self) -> None:
+        runner, store, model, _ = _build()
+        model._script = [_bad_number(model)]
+        store.month_cost_micros = 85_000_000
+        summary = _run(runner)
+        assert model.calls == 1  # no retry
+        assert summary.fallback == 1
+        assert store.generation["fallback_used"] is True
+        # The rejected call is still paid for and counted.
+        assert store.tokens["cost"] == 5985
+        assert [n["level"] for n in store.notices] == ["WARN"]
+
+    def test_one_notice_per_month_and_level(self) -> None:
+        runner, store, _, _ = _build()
+        store.month_cost_micros = 85_000_000
+        _run(runner)
+        _run(runner)
+        assert [n["level"] for n in store.notices] == ["WARN"]
+        assert store.notices[0]["month"] == "2026-03"
 
 
 class TestThinContextFallback:

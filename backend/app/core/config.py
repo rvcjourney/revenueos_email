@@ -202,6 +202,19 @@ class Settings(BaseSettings):
     personalization_daily_preview_cap: int = Field(default=100, ge=1, le=100_000)
     personalization_daily_fetch_cap: int = Field(default=2_000, ge=1, le=10_000_000)
     personalization_preview_ttl_hours: int = Field(default=168, ge=1, le=720)
+    # Cost of every model call (E1a): USD per 1M tokens per model id (a dated id such
+    # as gpt-4o-mini-2024-07-18 takes its longest prefix), turned into rupees with
+    # one rate. Stored as micro-rupees in cost_micros.
+    personalization_prices_usd_per_mtok: dict[str, dict[str, float]] = Field(
+        default_factory=lambda: {"gpt-4o-mini": {"input": 0.15, "output": 0.60}}
+    )
+    personalization_usd_inr: float = Field(default=95.0, gt=0, le=1000)
+    # Per-workspace monthly AI budget; a workspace may set its own in
+    # workspaces.defaults.email_engine.monthly_budget_rs. From warn_share of it:
+    # a notification and no optional rewrites; at 100%: no model call, the
+    # approved reference email is sent instead. Sending never stops.
+    personalization_monthly_budget_rs: float = Field(default=100.0, gt=0, le=10_000_000)
+    personalization_budget_warn_share: float = Field(default=0.8, gt=0, lt=1)
 
     # Phase 10: while false, the email.send Celery task keeps the Phase 9
     # placeholder behavior (validates the payload, never calls a provider).
@@ -396,6 +409,18 @@ class Settings(BaseSettings):
         # the key still serves everything else.
         if self.personalization_enabled and not self.personalization_model.strip():
             raise ValueError("PERSONALIZATION_ENABLED requires PERSONALIZATION_MODEL")
+        for model, price in self.personalization_prices_usd_per_mtok.items():
+            if set(price) != {"input", "output"} or min(price.values()) < 0:
+                raise ValueError(
+                    f"PERSONALIZATION_PRICES_USD_PER_MTOK['{model}'] needs input and "
+                    "output prices (USD per 1M tokens, not negative)"
+                )
+        if not self.personalization_prices_usd_per_mtok:
+            raise ValueError(
+                "PERSONALIZATION_PRICES_USD_PER_MTOK needs at least one model"
+            )
+        # An unpriced model still starts (a deploy never breaks on it); cost.py
+        # counts it at the dearest price and logs a warning, so it is never 0.
         return self
 
     @model_validator(mode="after")
