@@ -1,0 +1,24 @@
+{
+  "_note": "Synthetic dry-run product data (E1b). Product facts live in data, never in code. Sample-list offer is OFF (never_say) and link_policy is 'all' until Naitik decides.",
+  "link_policy": "all",
+  "objective": {
+    "objective": "Start a conversation with B2B sales leaders about finding new customers faster",
+    "offer": "QuickICP: your team describes the customer they want in plain words and gets matching companies with the right people to contact",
+    "cta": "Is list building taking selling time in your team too?",
+    "target": "Sales and business leaders at Indian B2B companies",
+    "problem_solved": "Finding new companies to sell to, and who decides there, takes hours of manual work every week",
+    "tone": "Plain, short sentences, simple Indian business English",
+    "must_mention": [],
+    "never_say": ["guaranteed", "sample list"]
+  },
+  "approved_claims": [
+    "You describe the buyer in plain words and get matching companies",
+    "It gives the people to contact at those companies"
+  ],
+  "deliverables": [
+    "A short call to show how it works",
+    "A link to sign up"
+  ],
+  "reference_subject": "Before the first call",
+  "reference_body_html": "<p>Hi {{first_name}},</p><p>In many industrial sales teams, a good part of the week goes before the first call: finding companies, then finding who decides.</p><p>QuickICP does that part. Your team describes the customer they want and gets matching companies with the right contacts.</p><p>Is list building taking selling time in your team too?</p>"
+}
