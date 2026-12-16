@@ -28,9 +28,12 @@ def rate_percent(count: int, sent: int) -> float:
     return round((count / sent) * 100, 2) if sent > 0 else 0.0
 
 
-def bounce_level(bounce_rate_percent: float, sent: int) -> Level | None:
-    """CRITICAL above 5%, WARNING above 2%, once at least 20 emails were sent."""
-    if sent < BOUNCE_MIN_SENDS:
+def bounce_level(
+    bounce_rate_percent: float, sent: int, min_sends: int = BOUNCE_MIN_SENDS
+) -> Level | None:
+    """CRITICAL above 5%, WARNING above 2%, once at least `min_sends` (20) emails
+    were sent."""
+    if sent < min_sends:
         return None
     if bounce_rate_percent > BOUNCE_CRITICAL_PERCENT:
         return "CRITICAL"

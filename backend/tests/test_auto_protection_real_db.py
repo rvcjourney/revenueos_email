@@ -127,7 +127,7 @@ class TestEvaluator:
 
         assert (result.sent, result.bounced, result.level, result.held) == (40, 4, "CRITICAL", True)
         [(identity, status, reason)] = holds(su, w)
-        assert identity == f"auto-bounce:{w.mailbox_id}:2026-03-10"
+        assert identity.startswith(f"auto-bounce:{w.mailbox_id}:2026-03-10T")
         assert status == "ACTIVE" and "10.0%" in reason and "4 of 40" in reason
         assert pending(su, w) == 1  # the send gate reads this counter
 
@@ -225,25 +225,62 @@ class TestEvaluator:
 
 
 class TestReleaseAndEvaluateTogether:
-    def test_a_release_holds_for_the_rest_of_the_day_and_returns_the_next(self, su, session_factory):
-        """A person who releases a hold is not overridden five minutes later; if the
-        rate is still critical the next day, the mailbox is held again."""
+    def _release(self, su, w: World, at: datetime) -> None:
+        su.execute(
+            "UPDATE public.safety_holds SET status='RESOLVED', resolved_at=%s WHERE workspace_id=%s",
+            [at, w.ws],
+        )
+
+    def test_after_a_release_only_new_sends_count_and_old_numbers_never_re_hold(
+        self, su, session_factory
+    ):
+        """A person who releases a hold is not overridden by the numbers they
+        already looked at, today or tomorrow."""
         w = seed_world(su, running=False, members=1)
         add_sent(su, w, sent=40, bounced=4)
         evaluate(session_factory, w)
-        su.execute(
-            "UPDATE public.safety_holds SET status='RESOLVED', resolved_at=now() WHERE workspace_id=%s",
-            [w.ws],
-        )
+        self._release(su, w, NOW + timedelta(hours=1))
         assert pending(su, w) == 0
 
         same_day = evaluate(session_factory, w, now=NOW + timedelta(hours=3))
         next_day = evaluate(session_factory, w, now=NOW + timedelta(days=1))
 
-        assert same_day.held is False
-        assert next_day.held is True
+        assert (same_day.sent, same_day.held) == (0, False)
+        assert next_day.held is False
+        assert pending(su, w) == 0
+
+    def test_a_resync_hold_released_by_sync_does_not_reset_the_window(self, su, session_factory):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=4)
+        su.execute(
+            """INSERT INTO public.safety_holds
+               (workspace_id, source_work_identity, target_kind, target_mailbox_id, status, reason, resolved_at)
+               VALUES (%s,%s,'MAILBOX',%s,'RESOLVED','resync done',%s)""",
+            [w.ws, f"resync:{w.mailbox_id}:1", w.mailbox_id, NOW - timedelta(minutes=30)],
+        )
+
+        result = evaluate(session_factory, w)
+
+        assert (result.sent, result.held) == (40, True)
+
+    def test_it_fires_again_the_same_day_after_five_new_sends(self, su, session_factory):
+        """15 Dec: released at 8/22, then 28 more failed with no second hold."""
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=4)
+        evaluate(session_factory, w)
+        self._release(su, w, NOW + timedelta(hours=1))
+
+        add_sent(su, w, sent=4, bounced=4, age=-timedelta(hours=2))
+        too_few = evaluate(session_factory, w, now=NOW + timedelta(hours=3))
+        add_sent(su, w, sent=1, bounced=0, age=-timedelta(hours=2))
+        enough = evaluate(session_factory, w, now=NOW + timedelta(hours=3, minutes=5))
+
+        assert (too_few.sent, too_few.held) == (4, False)
+        assert (enough.sent, enough.bounced, enough.held) == (5, 4, True)
         assert len(holds(su, w)) == 2 and len(holds(su, w, status="ACTIVE")) == 1
         assert pending(su, w) == 1
+        [(_, _, reason)] = holds(su, w, status="ACTIVE")
+        assert "since the last release" in reason
 
 
 @pytest.fixture()
@@ -369,3 +406,130 @@ class TestHoldEndpoints:
         w = seed_world(su, running=False, members=1)
 
         assert client_as(w, w.manager, "MANAGER").get(holds_url(w, uuid.uuid4())).status_code == 404
+
+
+class TestSenderBlockHoldsAsTheSendWorker:
+    """0049: the send worker (app_worker_send) places a sender-block hold and reads
+    the streak, under RLS, and the counter trigger stops the mailbox."""
+
+    def _dsn_bounces(self, su, w: World, destinations: list[str], detail: str) -> None:
+        at = datetime.now(UTC) - timedelta(minutes=5)
+        su.execute("SET session_replication_role = replica")
+        for destination in destinations:
+            message = uuid.uuid4()
+            su.execute(
+                """INSERT INTO public.messages
+                   (id, workspace_id, purpose, campaign_id, enrollment_id, sequence_id, step_id,
+                    mailbox_id, address_id, status, due_at, anchor_at, accepted_at, rendered_at,
+                    content_subject, content_body_html, content_digest, frozen_destination,
+                    frozen_sender_address)
+                   VALUES (%s,%s,'CAMPAIGN',%s,%s,%s,%s,%s,%s,'SENT',%s,%s,%s,%s,
+                           'Hello','<p>Hi</p>',%s,%s,'sender@acme.test')""",
+                [message, w.ws, w.campaign_id, uuid.uuid4(), w.sequence_id, w.step1, w.mailbox_id,
+                 w.address_ids[0], at, at, at, at, "a" * 64, destination],
+            )
+            su.execute(
+                """INSERT INTO public.message_events
+                   (workspace_id, message_id, kind, bounce_type, bounce_code, source, detail,
+                    first_occurred_at, last_occurred_at)
+                   VALUES (%s,%s,'BOUNCED','HARD','5.7.1','DSN',%s,%s,%s)""",
+                [w.ws, message, detail, at, at],
+            )
+        su.execute("SET session_replication_role = origin")
+
+    def test_send_worker_holds_once_and_the_counter_stops_the_mailbox(self, su, session_factory):
+        from app.modules.sending.repository import SendingRepository
+
+        w = seed_world(su, running=False, members=1)
+        with session_factory() as session:
+            repo = SendingRepository(session)
+            first = repo.hold_mailbox_for_block(
+                workspace_id=w.ws, mailbox_id=w.mailbox_id, evidence_key="attempt-1",
+                server_text="550 5.7.1 Message rejected ... answer/69585",
+            )
+            second = repo.hold_mailbox_for_block(
+                workspace_id=w.ws, mailbox_id=w.mailbox_id, evidence_key="attempt-2",
+                server_text="again",
+            )
+            session.commit()
+
+        assert (first, second) == (True, False)
+        [(identity, status, reason)] = holds(su, w)
+        assert identity == f"auto-block:{w.mailbox_id}:attempt-1" and status == "ACTIVE"
+        assert reason.startswith("Your email provider is blocking this mailbox")
+        assert pending(su, w) == 1
+
+    def test_unclear_dsns_from_three_domains_hold_two_do_not(self, su, session_factory):
+        from app.modules.sending.repository import SendingRepository
+
+        w = seed_world(su, running=False, members=1)
+        self._dsn_bounces(su, w, ["a@one.in", "b@two.in"], "550 5.7.1 Message rejected")
+        self._dsn_bounces(su, w, ["c@three.in"], "550 5.1.1 Unknown user or alias")  # clear: not counted
+
+        def streak() -> bool:
+            with session_factory() as session:
+                held = SendingRepository(session).hold_if_unclear_streak(
+                    workspace_id=w.ws, mailbox_id=w.mailbox_id, window_minutes=30, min_domains=3,
+                )
+                session.commit()
+            return held
+
+        assert streak() is False and pending(su, w) == 0
+        self._dsn_bounces(su, w, ["d@four.in"], "550 5.7.1 Message rejected")
+        assert streak() is True and pending(su, w) == 1
+
+    def test_a_2000_character_server_reply_still_places_the_hold_on_both_paths(
+        self, su, session_factory
+    ):
+        """safety_holds.reason is CHECKed to 1-500 characters; the server's words
+        are cut to fit, never the hold."""
+        from app.db.context import enter_worker_scope
+        from app.modules.safety import blocks
+        from app.modules.sending.repository import SendingRepository
+
+        reply = "550-5.7.1 Message rejected\x00 answer/69585 " + "x" * 2000
+        w = seed_world(su, running=False, members=1)
+        with session_factory() as session:  # SMTP path, send worker role
+            assert SendingRepository(session).hold_mailbox_for_block(
+                workspace_id=w.ws, mailbox_id=w.mailbox_id, evidence_key="long", server_text=reply,
+            ) is True
+            session.commit()
+        [(_, _, reason)] = holds(su, w)
+        assert 1 <= len(reason) <= 500 and "answer/69585" in reason and reason.endswith("again.")
+
+        other = seed_world(su, running=False, members=1)
+        with session_factory() as session:  # DSN path, reply-sync bounce role
+            enter_worker_scope(session, workspace_id=other.ws, role_name="app_worker_general")
+            assert blocks.guarded_hold(
+                session,
+                lambda: blocks.hold_mailbox_for_block(
+                    session, workspace_id=other.ws, mailbox_id=other.mailbox_id,
+                    evidence_key="dsn:long", server_text=reply,
+                ),
+                workspace_id=other.ws, mailbox_id=other.mailbox_id,
+            ) is True
+            session.commit()
+        [(_, _, reason)] = holds(su, other)
+        assert 1 <= len(reason) <= 500
+        assert pending(su, other) == 1
+
+    def test_a_failed_hold_is_logged_and_keeps_the_rest_of_the_transaction(
+        self, su, session_factory, caplog
+    ):
+        from sqlalchemy import text as sql
+
+        from app.modules.sending.repository import SendingRepository
+
+        w = seed_world(su, running=False, members=1)
+        with session_factory() as session:
+            repo = SendingRepository(session)
+            repo.count_sender_block_attempts(workspace_id=w.ws, message_id=uuid.uuid4())
+            placed = repo.hold_mailbox_for_block(  # no such mailbox: the FK refuses it
+                workspace_id=w.ws, mailbox_id=uuid.uuid4(), evidence_key="x", server_text="y",
+            )
+            still_usable = session.execute(sql("SELECT 1")).scalar_one()
+            session.commit()
+
+        assert placed is False and still_usable == 1
+        assert any(r.message == "mailbox_hold_failed" for r in caplog.records)
+        assert holds(su, w) == []

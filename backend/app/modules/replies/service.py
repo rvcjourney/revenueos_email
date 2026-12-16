@@ -44,7 +44,13 @@ from app.modules.replies.schemas import (
     NormalizedInboundMessage,
     SyncCheckpoint,
 )
+from app.modules.safety.blocks import (
+    guarded_hold,
+    hold_if_unclear_streak,
+    hold_mailbox_for_block,
+)
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
+from app.modules.safety.rejections import Rejection
 
 logger = logging.getLogger(__name__)
 
@@ -680,6 +686,32 @@ class ReplySyncService:
         enter_worker_scope(
             self.session, workspace_id=workspace_id, role_name="app_worker_general"
         )
+        if report.rejection == Rejection.SENDER_BLOCKED:
+            # Our own provider refused our account, not this recipient: hold the
+            # mailbox; no bounce is recorded and nobody is suppressed. The email
+            # itself was accepted first (SENT), so it is re-sent by recovery,
+            # not requeued here.
+            guarded_hold(
+                self.session,
+                lambda: hold_mailbox_for_block(
+                    self.session,
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    evidence_key=f"dsn:{normalized.provider_message_id}",
+                    server_text=report.diagnostic or report.status_code,
+                ),
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+            )
+            logger.warning(
+                "dsn_sender_blocked",
+                extra={
+                    "workspace_id": str(workspace_id),
+                    "mailbox_id": str(mailbox_id),
+                    "reporting_mta": report.reporting_mta,
+                },
+            )
+            return
         BounceService(EventRepository(self.session)).record(
             workspace_id=workspace_id,
             recipient_email=report.failed_recipient,
@@ -703,9 +735,26 @@ class ReplySyncService:
                 "source": "DSN",
                 "status_code": report.status_code,
                 "bounce_type": report.bounce_type,
+                "rejection": report.rejection.value,
             },
             trust_recipient=False,
+            rejection=report.rejection,
         )
+        if report.rejection == Rejection.UNCLEAR:
+            settings = Settings.current()
+            guarded_hold(
+                self.session,
+                lambda: hold_if_unclear_streak(
+                    self.session,
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    now=datetime.now(UTC),
+                    window_minutes=settings.block_streak_minutes,
+                    min_domains=settings.block_streak_domains,
+                ),
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+            )
 
     def _load_checkpoint(
         self,

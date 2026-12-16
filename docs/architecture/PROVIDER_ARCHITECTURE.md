@@ -66,11 +66,13 @@ Refresh acquires a per-connection durable lease/generation, makes one external r
 | AUTH_FAILURE | Reconnect required, visible notification, hold affected unsent work. |
 | PERMANENT_RECIPIENT_FAILURE | Terminal message failure and shared suppression rule. |
 | POLICY_REJECTION / invalid content | Fail/hold affected scope; no blanket recipient suppression. |
+| SENDER_BLOCKED (our own provider refuses our account/message) | Safety hold on the mailbox (stops queued and claimed work), message requeued without using a retry, never suppressed; after `MAX_BLOCK_REQUEUES` it waits for review (`hold_reason = sender_block_review`), still not FAILED. |
+| RECIPIENT_POLICY (the recipient's server refuses by policy) | Terminal for this message, stops the person's sequence, counts as a bounce; no suppression and no mailbox hold. |
 | NETWORK_ERROR before proven request submission | Retry only when adapter proves nonacceptance. |
 | Timeout/disconnect after possible submission | UNKNOWN; lookup/reconciliation, no automatic send retry. |
 | TLS/DNS/configuration failure | Safe diagnostic, no insecure fallback; classify invocation evidence separately. |
 
-HTTP status or SMTP response class alone is insufficient for precise recipient/policy classification. Preserve safe provider code and stage. Disable SDK/HTTP/SMTP automatic retries for non-idempotent sending. Connect/read/overall timeouts must fit inside worker time limits, with result-persistence margin. Verification and sync may retry independently when reads are safe.
+HTTP status or SMTP response class alone is insufficient for precise recipient/policy classification. SMTP refusals and delivery-status notifications are classified by the server's own words first, then the enhanced status code, from one table (`backend/app/modules/safety/rejections.py`); a bare 5.7.x is not a sender block. The reply text is kept on the attempt (`message_attempts.provider_response`, redacted, at most 2000 characters). Unclear refusals hold a mailbox only as a streak across `BLOCK_STREAK_DOMAINS` recipient domains within `BLOCK_STREAK_MINUTES`. Preserve safe provider code and stage. Disable SDK/HTTP/SMTP automatic retries for non-idempotent sending. Connect/read/overall timeouts must fit inside worker time limits, with result-persistence margin. Verification and sync may retry independently when reads are safe.
 
 ## Reconciliation
 

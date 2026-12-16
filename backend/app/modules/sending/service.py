@@ -49,6 +49,7 @@ from app.modules.rate_limit.schemas import (
 )
 from app.modules.scheduler.schemas import SendTaskPayload
 from app.modules.sending import gates
+from app.modules.sending.gates import SENDER_BLOCK_REVIEW
 from app.modules.sending.repository import (
     FINALIZE_LATE,
     FINALIZE_LATE_ACCEPTED,
@@ -85,6 +86,8 @@ CREDENTIAL_REFRESH_SAFETY_MARGIN = timedelta(minutes=5)
 MIN_DEFERRAL = timedelta(seconds=30)
 MAX_DEFERRAL = timedelta(hours=24)
 SAFETY_HOLD_RETRY = timedelta(minutes=15)
+# Refusals that may be a block in disguise (safety/blocks.py streak rule).
+_STREAK_CATEGORIES = frozenset({"PERMANENT_RECIPIENT_FAILURE", "POLICY_REJECTION"})
 # Short: the reconcile pass (or its sweep) re-stamps the message within seconds
 # to minutes, and until then it is unclaimable anyway.
 STALE_GENERATION_RETRY = timedelta(minutes=1)
@@ -183,7 +186,13 @@ class SendingService:
             # the scheduler will reconsider it naturally. No destructive
             # state change here.
             self._audit(ctx, action="message.send_deferred", reason=exc.terminal_reason)
-            if isinstance(exc, gates.SafetyHoldRejected):
+            if exc.terminal_reason == SENDER_BLOCK_REVIEW:
+                # Refused by sender blocks too often: only a person sends it on.
+                self._hand_back(
+                    ctx,
+                    timedelta(minutes=self.settings.sender_block_review_recheck_minutes),
+                )
+            elif isinstance(exc, gates.SafetyHoldRejected):
                 # A held mailbox stays held until a person releases it: retry
                 # in 15 minutes instead of churning through claim leases.
                 self._hand_back(ctx, SAFETY_HOLD_RETRY)
@@ -960,6 +969,9 @@ class SendingService:
                 attempt_id=attempt_id,
             )
 
+        if send_result.error_category == "SENDER_BLOCKED":
+            return self._requeue_for_sender_block(ctx, attempt_id, send_result)
+
         if send_result.error_category == "RATE_LIMIT":
             record_provider_throttle(ctx.mailbox_provider)
             cooldown = (
@@ -995,6 +1007,7 @@ class SendingService:
                 evidence_state="REJECTED",
                 error_category=send_result.error_category,
                 error_code=send_result.error_code,
+                provider_response=send_result.provider_response,
                 retry_count=ctx.retry_count + 1,
                 next_retry_at=decision.next_retry_at,
                 due_at=decision.next_retry_at,
@@ -1024,15 +1037,82 @@ class SendingService:
             evidence_state="REJECTED",
             error_category=send_result.error_category,
             error_code=send_result.error_code,
+            provider_response=send_result.provider_response,
             terminal_reason=decision.terminal_reason or "send_rejected",
         )
         if applied == FINALIZE_LATE:
             return self._late_result(ctx, attempt_id, "REJECTED")
         self._audit(ctx, action="message.failed", reason=send_result.error_category)
+        if send_result.error_category in _STREAK_CATEGORIES:
+            # An unclear refusal never holds the mailbox alone; many recipient
+            # domains refusing at once does (safety/blocks.py).
+            self.repository.hold_if_unclear_streak(
+                workspace_id=ctx.workspace_id,
+                mailbox_id=ctx.mailbox_id,
+                window_minutes=self.settings.block_streak_minutes,
+                min_domains=self.settings.block_streak_domains,
+            )
         return SendOutcome(
             message_id=ctx.message_id,
             outcome="FAILED",
             reason=send_result.error_category,
+            attempt_id=attempt_id,
+        )
+
+    def _requeue_for_sender_block(
+        self,
+        ctx: LoadedSendContext,
+        attempt_id: UUID,
+        send_result: ProviderSendResult,
+    ) -> SendOutcome:
+        """Our own provider refused our account or message: hold the mailbox and
+        put the message back. It is not the recipient's fault, so no retry is
+        used up and nobody is suppressed. After `max_block_requeues` the message
+        waits for a person instead (still not FAILED)."""
+        earlier = self.repository.count_sender_block_attempts(
+            workspace_id=ctx.workspace_id, message_id=ctx.message_id
+        )
+        review = earlier >= self.settings.max_block_requeues
+        retry_at = datetime.now(UTC) + (
+            timedelta(minutes=self.settings.sender_block_review_recheck_minutes)
+            if review
+            else SAFETY_HOLD_RETRY
+        )
+        applied = self.repository.finalize_attempt_result(
+            workspace_id=ctx.workspace_id,
+            message_id=ctx.message_id,
+            attempt_id=attempt_id,
+            message_status="RETRY_SCHEDULED",
+            evidence_state="REJECTED",
+            error_category="SENDER_BLOCKED",
+            error_code=send_result.error_code,
+            provider_response=send_result.provider_response,
+            retry_count=ctx.retry_count,
+            next_retry_at=retry_at,
+            due_at=retry_at,
+            hold_reason=SENDER_BLOCK_REVIEW if review else "sender_blocked",
+        )
+        if applied == FINALIZE_LATE:
+            return self._late_result(ctx, attempt_id, "REJECTED")
+        self.repository.hold_mailbox_for_block(
+            workspace_id=ctx.workspace_id,
+            mailbox_id=ctx.mailbox_id,
+            evidence_key=str(attempt_id),
+            server_text=send_result.provider_response,
+        )
+        self._audit(
+            ctx,
+            action=(
+                "message.sender_block_review"
+                if review
+                else "message.sender_block_requeued"
+            ),
+            reason=send_result.error_code,
+        )
+        return SendOutcome(
+            message_id=ctx.message_id,
+            outcome="RETRY_SCHEDULED",
+            reason="SENDER_BLOCKED",
             attempt_id=attempt_id,
         )
 

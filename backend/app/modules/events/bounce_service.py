@@ -15,6 +15,7 @@ from app.core.metrics import (
 )
 from app.modules.events.repository import EventRepository
 from app.modules.leads.normalization import normalize_email
+from app.modules.safety.rejections import Rejection
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,12 @@ class BounceService:
         provider_receipt_id: UUID | None = None,
         evidence: Mapping[str, Any] | None = None,
         trust_recipient: bool = True,
+        rejection: Rejection = Rejection.UNCLEAR,
     ) -> BounceResult:
+        # The words decide over the code (safety/rejections.py): a refusal that
+        # names an unknown user is permanent whatever class the code had.
+        if rejection == Rejection.BAD_RECIPIENT:
+            bounce_type = "HARD"
         message, message_evidence = self.repo.find_message_for_bounce(
             workspace_id=workspace_id,
             mailbox_id=mailbox_id,
@@ -101,6 +107,19 @@ class BounceService:
                     "bounce_type": bounce_type,
                     "has_recipient": bool(recipient_email),
                 },
+            )
+
+        if rejection == Rejection.RECIPIENT_POLICY:
+            # Their server's policy, not a dead address: the bounce above counts
+            # in the bounce rate and this person's sequence stops, but the
+            # address is not suppressed.
+            return self._stop_person(
+                workspace_id=workspace_id,
+                recipient_email=recipient_email if trust_recipient else None,
+                message=message,
+                message_id=message_id,
+                message_evidence=message_evidence,
+                bounce_type=bounce_type,
             )
 
         if bounce_type != "HARD":
@@ -176,6 +195,37 @@ class BounceService:
             evidence=message_evidence,
             bounce_type=bounce_type,
             suppression_created=suppression_created,
+            enrollments_stopped=len(stopped),
+            messages_cancelled=cancelled,
+        )
+
+    def _stop_person(
+        self,
+        *,
+        workspace_id: UUID,
+        recipient_email: str | None,
+        message: Mapping[str, Any] | None,
+        message_id: UUID | None,
+        message_evidence: str | None,
+        bounce_type: str,
+    ) -> BounceResult:
+        address_id = self._resolve_address(workspace_id, recipient_email, message)
+        if address_id is None:
+            return BounceResult(message_id, message_evidence, bounce_type)
+        stopped = self.repo.stop_active_enrollments(
+            workspace_id=workspace_id,
+            address_id=address_id,
+            stop_reason="RECIPIENT_POLICY",
+        )
+        cancelled = self.repo.cancel_non_terminal_messages(
+            workspace_id=workspace_id,
+            address_id=address_id,
+            terminal_reason="recipient_policy",
+        )
+        return BounceResult(
+            message_id=message_id,
+            evidence=message_evidence,
+            bounce_type=bounce_type,
             enrollments_stopped=len(stopped),
             messages_cancelled=cancelled,
         )

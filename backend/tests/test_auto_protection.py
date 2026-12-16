@@ -63,17 +63,20 @@ class TestThresholds:
 
 
 class TestIdentities:
-    def test_one_hold_identity_per_mailbox_per_utc_day(self) -> None:
+    def test_each_hold_has_its_own_identity_so_it_can_fire_again_after_release(
+        self,
+    ) -> None:
+        """The old one-per-UTC-day identity stopped a second hold the same day
+        after a person released the first (15 Dec)."""
         mailbox = uuid.uuid4()
         morning = datetime(2026, 3, 2, 1, 0, tzinfo=UTC)
-        evening = datetime(2026, 3, 2, 23, 59, tzinfo=UTC)
-        tomorrow = datetime(2026, 3, 3, 0, 1, tzinfo=UTC)
+        later = datetime(2026, 3, 2, 1, 5, tzinfo=UTC)
 
-        assert auto_bounce_identity(mailbox, morning) == auto_bounce_identity(
-            mailbox, evening
+        assert auto_bounce_identity(mailbox, morning) != auto_bounce_identity(
+            mailbox, later
         )
-        assert auto_bounce_identity(mailbox, evening) != auto_bounce_identity(
-            mailbox, tomorrow
+        assert auto_bounce_identity(mailbox, morning).startswith(
+            f"auto-bounce:{mailbox}:2026-03-02"
         )
         assert len(auto_bounce_identity(mailbox, morning)) <= 100
 

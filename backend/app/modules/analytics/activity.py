@@ -186,6 +186,8 @@ _FAILURE_LABELS = {
     "AUTH_FAILURE": "Mailbox authentication failed",
     "PERMANENT_RECIPIENT_FAILURE": "Recipient address rejected",
     "POLICY_REJECTION": "Rejected by provider policy",
+    "SENDER_BLOCKED": "Our email provider is blocking this mailbox",
+    "RECIPIENT_POLICY": "Refused by the recipient's server policy",
     "NETWORK_ERROR": "Network error",
     "CONFIGURATION_FAILURE": "Mailbox configuration problem",
 }

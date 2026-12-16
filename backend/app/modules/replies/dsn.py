@@ -16,7 +16,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app.modules.safety.rejections import Rejection, classify_rejection
+
 _MAX_DIAGNOSTIC_CHARS = 300
+_MAX_EVIDENCE_CHARS = 2000
 
 _DSN_SENDER_PREFIXES = ("mailer-daemon@", "postmaster@")
 _DSN_SUBJECT_MARKERS = (
@@ -38,7 +41,12 @@ _FINAL_RECIPIENT_RE = re.compile(
 _ACTION_RE = re.compile(r"(?im)^\s*Action:\s*([a-z-]+)")
 _STATUS_HEADER_RE = re.compile(r"(?im)^\s*Status:\s*([245])\.(\d{1,3})\.(\d{1,3})")
 _STATUS_ANYWHERE_RE = re.compile(r"(?<![\d.])([245])\.(\d{1,3})\.(\d{1,3})(?![\d.])")
-_DIAGNOSTIC_RE = re.compile(r"(?im)^\s*Diagnostic-Code:\s*(?:smtp\s*;)?\s*(.+)$")
+_REMOTE_MTA_RE = re.compile(r"(?im)^\s*Remote-MTA:\s*(?:dns\s*;)?\s*(\S+)")
+_REPORTING_MTA_RE = re.compile(r"(?im)^\s*Reporting-MTA:\s*(?:dns\s*;)?\s*(\S+)")
+# Folded continuation lines belong to it (Gmail puts its help link there).
+_DIAGNOSTIC_RE = re.compile(
+    r"(?im)^\s*Diagnostic-Code:\s*(?:smtp\s*;)?\s*(.+(?:\r?\n[ \t]+\S.*)*)"
+)
 _ORIGINAL_MESSAGE_ID_RE = re.compile(r"(?im)^\s*Message-I[Dd]:\s*(<[^>\s]+>)")
 _ORIGINAL_REFERENCE_RE = re.compile(r"(?im)^\s*(?:In-Reply-To|References):\s*(.+)$")
 _ANGLE_ID_RE = re.compile(r"<[^>\s]+>")
@@ -57,6 +65,10 @@ class DeliveryReport:
     original_message_ids: list[str] = field(default_factory=list)
     # In-Reply-To/References of the returned headers: weaker, earlier messages.
     referenced_message_ids: list[str] = field(default_factory=list)
+    # Who refused (safety/rejections.py), and the servers that say so.
+    rejection: Rejection = Rejection.UNCLEAR
+    reporting_mta: str | None = None
+    remote_mta: str | None = None
 
 
 def looks_like_delivery_report(
@@ -150,10 +162,22 @@ def parse_delivery_report(
         recipient = found.group(0).lower() if found else None
 
     diagnostic_match = _DIAGNOSTIC_RE.search(structured)
-    diagnostic = (
-        " ".join(diagnostic_match.group(1).split())[:_MAX_DIAGNOSTIC_CHARS]
+    full_diagnostic = (
+        " ".join(diagnostic_match.group(1).split())[:_MAX_EVIDENCE_CHARS]
         if diagnostic_match
         else None
+    )
+    diagnostic = full_diagnostic[:_MAX_DIAGNOSTIC_CHARS] if full_diagnostic else None
+
+    remote = _REMOTE_MTA_RE.search(structured)
+    reporting = _REPORTING_MTA_RE.search(structured)
+    remote_mta = remote.group(1).lower() if remote else None
+    # The diagnostic is the server's own words; without one (Exchange often puts
+    # everything in the body) the human text is the only evidence.
+    rejection = classify_rejection(
+        full_diagnostic or body[:_MAX_EVIDENCE_CHARS],
+        status_code,
+        remote_mta=remote_mta,
     )
 
     ids: list[str] = []
@@ -174,4 +198,7 @@ def parse_delivery_report(
         diagnostic=diagnostic,
         original_message_ids=ids,
         referenced_message_ids=referenced,
+        rejection=rejection,
+        reporting_mta=reporting.group(1).lower() if reporting else None,
+        remote_mta=remote_mta,
     )

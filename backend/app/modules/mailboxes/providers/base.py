@@ -45,6 +45,10 @@ class ErrorCategory(StrEnum):
     TEMPORARY_PROVIDER_ERROR = "TEMPORARY_PROVIDER_ERROR"
     PERMANENT_RECIPIENT_FAILURE = "PERMANENT_RECIPIENT_FAILURE"
     POLICY_REJECTION = "POLICY_REJECTION"
+    # Our own provider refuses our account or message (safety/rejections.py).
+    SENDER_BLOCKED = "SENDER_BLOCKED"
+    # The recipient's server refuses by its own policy (safety/rejections.py).
+    RECIPIENT_POLICY = "RECIPIENT_POLICY"
     NETWORK_ERROR = "NETWORK_ERROR"
     UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME"
 
@@ -137,6 +141,8 @@ class ProviderSendResult:
     # The provider refused the requested thread and the message was sent outside
     # it (it still carries the reply headers).
     thread_dropped: bool = False
+    # The server's own words for a refusal, made safe (rejections.safe_response_text).
+    provider_response: str | None = None
 
 
 @dataclass(frozen=True)

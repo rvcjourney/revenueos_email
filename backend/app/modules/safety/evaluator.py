@@ -8,6 +8,15 @@ already refuses to send while a mailbox has an active hold, so nothing else is
 needed to stop it. Nothing here releases a hold: a person does that, after looking
 at why the list bounced.
 
+The rate counts emails a recipient's server refused at send time next to the ones
+that bounced later (a refusal is a bounce that came early). Refusals by our own
+provider are not counted: they are a sender block (blocks.py), not a bad list.
+
+After a person releases a hold only the emails sent since then count, so the
+mailbox is judged on what it does now, not held again at once on old numbers, and
+it is judged early: after `hold_min_sends_after_release` emails, not 20. It can be
+held again the same day: every hold has its own identity.
+
 Only bounces are acted on. Spam complaints need a feedback loop that no provider
 integration provides yet, so there is nothing to measure.
 """
@@ -19,16 +28,30 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.db.context import enter_worker_scope
-from app.modules.safety.thresholds import Level, bounce_level, rate_percent
+from app.modules.safety.blocks import AUTO_BLOCK_PREFIX
+from app.modules.safety.thresholds import (
+    BOUNCE_MIN_SENDS,
+    Level,
+    bounce_level,
+    rate_percent,
+)
 
 logger = logging.getLogger(__name__)
 
 EVALUATION_WINDOW = timedelta(days=7)
 AUTO_BOUNCE_PREFIX = "auto-bounce:"
+# Send-time refusals by a recipient's server (blocks/rejections.py classes
+# BAD_RECIPIENT, RECIPIENT_POLICY and unclear ones), counted as bounces.
+REFUSAL_CATEGORIES = (
+    "PERMANENT_RECIPIENT_FAILURE",
+    "RECIPIENT_POLICY",
+    "POLICY_REJECTION",
+)
 
 
 @dataclass(frozen=True)
@@ -42,14 +65,19 @@ class SafetyEvaluation:
 
 
 def auto_bounce_identity(mailbox_id: UUID, when: datetime) -> str:
-    """One hold per mailbox per UTC day: a repeat the same day changes nothing."""
-    return f"{AUTO_BOUNCE_PREFIX}{mailbox_id}:{when.astimezone(UTC):%Y-%m-%d}"
+    """Each hold its own identity, so one can be placed again after a release.
+    Two holds at once are prevented by `_already_held`, not by this."""
+    return f"{AUTO_BOUNCE_PREFIX}{mailbox_id}:{when.astimezone(UTC):%Y-%m-%dT%H:%M:%S}"
 
 
-def hold_reason(bounced: int, sent: int, rate: float) -> str:
+def hold_reason(
+    bounced: int, sent: int, rate: float, *, since_release: bool = False
+) -> str:
+    period = "since the last release" if since_release else "over the last 7 days"
     return (
-        f"Bounce rate {rate}% over the last 7 days ({bounced} of {sent} emails). "
-        "Sending from this mailbox is paused until a person releases it."
+        f"Bounce rate {rate}% {period} ({bounced} of {sent} emails bounced or "
+        "were refused). Sending from this mailbox is paused until a person "
+        "releases it."
     )
 
 
@@ -65,10 +93,11 @@ class MailboxSafetyEvaluator:
     def _counts(
         self, *, workspace_id: UUID, mailbox_id: UUID, since: datetime
     ) -> tuple[int, int]:
-        """Emails accepted since `since`, and how many of them bounced.
+        """Emails tried since `since`, and how many of them bounced.
 
         A bounce is a BOUNCED event on a SENT message, the same definition the
-        deliverability dashboard uses.
+        deliverability dashboard uses, or a message a recipient's server refused
+        at send time (it counts as tried and as bounced, once).
         """
         enter_worker_scope(
             self.session, workspace_id=workspace_id, role_name="app_worker_general"
@@ -92,7 +121,55 @@ class MailboxSafetyEvaluator:
             .mappings()
             .one()
         )
-        return int(row["sent"] or 0), int(row["bounced"] or 0)
+        refused = int(
+            self.session.execute(
+                text(
+                    """
+                    SELECT COUNT(DISTINCT a.message_id)
+                    FROM public.message_attempts a
+                    JOIN public.messages m
+                      ON m.workspace_id = a.workspace_id AND m.id = a.message_id
+                    WHERE a.workspace_id = :ws AND a.mailbox_id = :mid
+                      AND a.evidence_state = 'REJECTED'
+                      AND a.error_category IN :categories
+                      AND a.completed_at >= :since
+                      AND m.status <> 'SENT'
+                    """
+                ).bindparams(bindparam("categories", expanding=True)),
+                {
+                    "ws": str(workspace_id),
+                    "mid": str(mailbox_id),
+                    "since": since,
+                    "categories": list(REFUSAL_CATEGORIES),
+                },
+            ).scalar_one()
+            or 0
+        )
+        return int(row["sent"] or 0) + refused, int(row["bounced"] or 0) + refused
+
+    def _last_release(self, *, workspace_id: UUID, mailbox_id: UUID) -> datetime | None:
+        """When a person last released a bounce or sender-block hold on this
+        mailbox. Resync holds are left out: reply sync releases those itself."""
+        enter_worker_scope(
+            self.session, workspace_id=workspace_id, role_name="app_worker_sync"
+        )
+        return self.session.execute(
+            text(
+                """
+                SELECT MAX(resolved_at) FROM public.safety_holds
+                WHERE workspace_id = :ws AND target_mailbox_id = :mid
+                  AND status = 'RESOLVED'
+                  AND (source_work_identity LIKE :bounce
+                       OR source_work_identity LIKE :block)
+                """
+            ),
+            {
+                "ws": str(workspace_id),
+                "mid": str(mailbox_id),
+                "bounce": f"{AUTO_BOUNCE_PREFIX}%",
+                "block": f"{AUTO_BLOCK_PREFIX}%",
+            },
+        ).scalar_one_or_none()
 
     def _already_held(self, *, workspace_id: UUID, mailbox_id: UUID) -> bool:
         """An earlier automatic hold on this mailbox is still waiting for a person."""
@@ -128,13 +205,19 @@ class MailboxSafetyEvaluator:
         Runs in the caller's transaction; the caller commits.
         """
         now = now or datetime.now(UTC)
+        since = now - EVALUATION_WINDOW
+        min_sends = BOUNCE_MIN_SENDS
+        released = self._last_release(workspace_id=workspace_id, mailbox_id=mailbox_id)
+        since_release = False
+        if released is not None and released > since:
+            since_release = True
+            since = released
+            min_sends = Settings.current().hold_min_sends_after_release
         sent, bounced = self._counts(
-            workspace_id=workspace_id,
-            mailbox_id=mailbox_id,
-            since=now - EVALUATION_WINDOW,
+            workspace_id=workspace_id, mailbox_id=mailbox_id, since=since
         )
         rate = rate_percent(bounced, sent)
-        level = bounce_level(rate, sent)
+        level = bounce_level(rate, sent, min_sends)
         if level != "CRITICAL":
             return SafetyEvaluation(sent, bounced, rate, level, held=False)
 
@@ -145,7 +228,7 @@ class MailboxSafetyEvaluator:
             workspace_id=workspace_id,
             mailbox_id=mailbox_id,
             source_identity=auto_bounce_identity(mailbox_id, now),
-            reason=hold_reason(bounced, sent, rate),
+            reason=hold_reason(bounced, sent, rate, since_release=since_release),
         )
         if inserted:
             logger.warning(

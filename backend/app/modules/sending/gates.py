@@ -210,6 +210,19 @@ def check_suppression(session: Session, ctx: LoadedSendContext) -> None:
         )
 
 
+# messages.hold_reason of a message refused by sender blocks more than
+# max_block_requeues times: it is sent only after a person clears it.
+SENDER_BLOCK_REVIEW = "sender_block_review"
+
+
+def check_block_review(ctx: LoadedSendContext) -> None:
+    if ctx.raw.get("hold_reason") == SENDER_BLOCK_REVIEW:
+        raise SafetyHoldRejected(
+            "message waits for review after repeated sender blocks",
+            terminal_reason=SENDER_BLOCK_REVIEW,
+        )
+
+
 def check_safety_holds(ctx: LoadedSendContext) -> None:
     """Refuse send authorization while any pending-safety counter/hold is active
     on this mailbox or workspace, closing the race between acknowledging safety
@@ -348,6 +361,7 @@ def run_pre_authorization_gates(
     check_enrollment_state(ctx)
     check_suppression(session, ctx)
     check_reply_outcome(session, ctx)
+    check_block_review(ctx)
     check_safety_holds(ctx)
     check_mailbox_state(ctx)
     check_mailbox_ownership(ctx)

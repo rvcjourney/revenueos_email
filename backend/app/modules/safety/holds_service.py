@@ -19,15 +19,18 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.errors import AppError
+from app.modules.safety.blocks import AUTO_BLOCK_PREFIX
 from app.modules.safety.evaluator import AUTO_BOUNCE_PREFIX
 
-HoldKind = Literal["HIGH_BOUNCE_RATE", "RESYNC", "OTHER"]
+HoldKind = Literal["HIGH_BOUNCE_RATE", "SENDER_BLOCKED", "RESYNC", "OTHER"]
 _RESYNC_PREFIX = "resync:"
 
 
 def hold_kind(source_work_identity: str) -> HoldKind:
     if source_work_identity.startswith(AUTO_BOUNCE_PREFIX):
         return "HIGH_BOUNCE_RATE"
+    if source_work_identity.startswith(AUTO_BLOCK_PREFIX):
+        return "SENDER_BLOCKED"
     if source_work_identity.startswith(_RESYNC_PREFIX):
         return "RESYNC"
     return "OTHER"

@@ -40,8 +40,20 @@ from app.modules.mailboxes.providers.ssrf import (
     UnsafeDestinationError,
     resolve_and_validate,
 )
+from app.modules.safety.rejections import (
+    Rejection,
+    classify_rejection,
+    safe_response_text,
+)
 
 ResolverFn = Callable[..., ResolvedTarget]
+
+# UNCLEAR keeps the category the bare SMTP code gives.
+_CATEGORY_BY_REJECTION = {
+    Rejection.SENDER_BLOCKED: ErrorCategory.SENDER_BLOCKED,
+    Rejection.RECIPIENT_POLICY: ErrorCategory.RECIPIENT_POLICY,
+    Rejection.BAD_RECIPIENT: ErrorCategory.PERMANENT_RECIPIENT_FAILURE,
+}
 
 
 class _PinnedSMTP(smtplib.SMTP):
@@ -282,19 +294,22 @@ class SmtpProvider(EmailProvider):
             conn.send_message(
                 msg, from_addr=envelope.from_address, to_addrs=[envelope.to_address]
             )
-        except smtplib.SMTPRecipientsRefused:
+        except smtplib.SMTPRecipientsRefused as exc:
             _safe_quit(conn)
-            return ProviderSendResult(
-                status="DEFINITIVELY_REJECTED",
-                error_category=ErrorCategory.PERMANENT_RECIPIENT_FAILURE,
+            code, reply = next(iter(exc.recipients.values()), (550, b""))
+            return self._refusal(
+                int(code),
+                reply,
+                default=ErrorCategory.PERMANENT_RECIPIENT_FAILURE,
                 error_code="recipient_refused",
             )
         except smtplib.SMTPResponseException as exc:
             _safe_quit(conn)
             classified = self.classify_error(exc)
-            return ProviderSendResult(
-                status="DEFINITIVELY_REJECTED",
-                error_category=classified.category,
+            return self._refusal(
+                exc.smtp_code,
+                exc.smtp_error,
+                default=classified.category,
                 error_code=classified.provider_code,
             )
         except (smtplib.SMTPServerDisconnected, OSError):
@@ -388,6 +403,28 @@ class SmtpProvider(EmailProvider):
             requires_reconnect=False,
             safe_message="The SMTP server rejected the request.",
             provider_code="unknown",
+        )
+
+    @staticmethod
+    def _refusal(
+        code: int,
+        reply: bytes | str | None,
+        *,
+        default: ErrorCategory | str,
+        error_code: str | None,
+    ) -> ProviderSendResult:
+        """A definite refusal, classified by the server's own words first
+        (safety/rejections.py): a 5xx that is really our provider blocking us
+        must not be filed as a bad recipient. The words are kept for the record."""
+        response = safe_response_text(f"{code} {safe_response_text(reply) or ''}")
+        category = default
+        if 500 <= code < 600 and default != ErrorCategory.AUTH_FAILURE:
+            category = _CATEGORY_BY_REJECTION.get(classify_rejection(response), default)
+        return ProviderSendResult(
+            status="DEFINITIVELY_REJECTED",
+            error_category=category,
+            error_code=error_code,
+            provider_response=response,
         )
 
     @staticmethod

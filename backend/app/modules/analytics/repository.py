@@ -1121,6 +1121,8 @@ class AnalyticsRepository:
             "AUTH_FAILURE": "Authentication or OAuth credential expiration",
             "PERMANENT_RECIPIENT_FAILURE": "Invalid, nonexistent, or disabled recipient address",
             "POLICY_REJECTION": "Provider spam filter or policy bounce",
+            "SENDER_BLOCKED": "Our own email provider is blocking the mailbox",
+            "RECIPIENT_POLICY": "The recipient's server refused it by policy",
             "NETWORK_ERROR": "Socket timeout or DNS resolution failure",
             "CONFIGURATION_FAILURE": "Misconfigured mailbox port or protocol settings",
         }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -10,6 +10,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.safety import blocks
 from app.modules.sending.schemas import LoadedSendContext
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,7 @@ class SendingRepository:
                    retry_count, retry_budget, content_subject, content_body_html,
                    content_digest, renderer_version, rendered_at, frozen_destination,
                    frozen_sender_address, frozen_sender_name, rfc_message_id, step_id,
-                   schedule_generation, reply_to_message_id
+                   schedule_generation, reply_to_message_id, hold_reason
             FROM public.messages
             WHERE workspace_id = :ws AND id = :mid
             {lock_clause}
@@ -769,6 +770,7 @@ class SendingRepository:
         next_retry_at: datetime | None = None,
         due_at: datetime | None = None,
         rfc_message_id: str | None = None,
+        provider_response: str | None = None,
     ) -> str:
         """Apply a provider result to THIS attempt, guarded (issue I-01).
 
@@ -853,7 +855,8 @@ class SendingRepository:
                     provider_message_ref = :provider_message_id,
                     provider_thread_ref = :provider_thread_id,
                     error_category = :error_category,
-                    error_code = :error_code
+                    error_code = :error_code,
+                    provider_response = :provider_response
                 WHERE workspace_id = :ws AND id = :attempt_id
                   AND evidence_state = :expected_evidence
                 """
@@ -868,6 +871,7 @@ class SendingRepository:
                 "provider_thread_id": provider_thread_id,
                 "error_category": error_category,
                 "error_code": error_code,
+                "provider_response": provider_response,
             },
         )
 
@@ -906,6 +910,70 @@ class SendingRepository:
             },
         )
         return applied
+
+    def count_sender_block_attempts(
+        self, *, workspace_id: UUID, message_id: UUID
+    ) -> int:
+        """How many earlier attempts of this message a sender block refused."""
+        _safe_set_role(self.session, "app_worker_send")
+        _safe_set_workspace(self.session, workspace_id)
+        return int(
+            self.session.execute(
+                text(
+                    "SELECT count(*) FROM public.message_attempts "
+                    "WHERE workspace_id = :ws AND message_id = :mid "
+                    "AND error_category = 'SENDER_BLOCKED'"
+                ),
+                {"ws": str(workspace_id), "mid": str(message_id)},
+            ).scalar_one()
+        )
+
+    def hold_mailbox_for_block(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        evidence_key: str,
+        server_text: str | None,
+    ) -> bool:
+        _safe_set_role(self.session, "app_worker_send")
+        _safe_set_workspace(self.session, workspace_id)
+        return blocks.guarded_hold(
+            self.session,
+            lambda: blocks.hold_mailbox_for_block(
+                self.session,
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                evidence_key=evidence_key,
+                server_text=server_text,
+            ),
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+        )
+
+    def hold_if_unclear_streak(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        window_minutes: int,
+        min_domains: int,
+    ) -> bool:
+        _safe_set_role(self.session, "app_worker_send")
+        _safe_set_workspace(self.session, workspace_id)
+        return blocks.guarded_hold(
+            self.session,
+            lambda: blocks.hold_if_unclear_streak(
+                self.session,
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                now=datetime.now(UTC),
+                window_minutes=window_minutes,
+                min_domains=min_domains,
+            ),
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+        )
 
     def _record_late_result(
         self,

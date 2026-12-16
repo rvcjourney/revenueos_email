@@ -71,6 +71,20 @@ class Settings(BaseSettings):
     mailbox_default_daily_cap: int = Field(default=50, ge=1, le=500)
     mailbox_default_min_spacing_seconds: int = Field(default=60, ge=0, le=3600)
 
+    # Sender blocks (our own provider refusing our account), safety/rejections.py.
+    # A message refused by a block goes back in the queue at most this many times;
+    # after that it waits for a person (never FAILED, never suppressed).
+    max_block_requeues: int = Field(default=2, ge=0, le=20)
+    # How often a message waiting for review is looked at again by the scheduler.
+    sender_block_review_recheck_minutes: int = Field(default=360, ge=15, le=10_080)
+    # Rejections whose text says nothing clear hold the mailbox only as a streak:
+    # this many different recipient domains within this many minutes.
+    block_streak_domains: int = Field(default=3, ge=2, le=50)
+    block_streak_minutes: int = Field(default=30, ge=1, le=1440)
+    # Bounce hold: after a person released a hold, judge the mailbox again on the
+    # emails sent since then, once at least this many were sent.
+    hold_min_sends_after_release: int = Field(default=5, ge=1, le=1000)
+
     scheduler_enabled: bool = True
     scheduler_poll_seconds: float = Field(default=5.0, gt=0, le=300)
     scheduler_batch_size: int = Field(default=50, ge=1, le=1000)
