@@ -47,6 +47,8 @@ class ErrorCategory(StrEnum):
     POLICY_REJECTION = "POLICY_REJECTION"
     # Our own provider refuses our account or message (safety/rejections.py).
     SENDER_BLOCKED = "SENDER_BLOCKED"
+    # Our own provider's daily sending limit (5.4.5): temporary (safety/limits.py).
+    SENDING_LIMIT = "SENDING_LIMIT"
     # The recipient's server refuses by its own policy (safety/rejections.py).
     RECIPIENT_POLICY = "RECIPIENT_POLICY"
     NETWORK_ERROR = "NETWORK_ERROR"

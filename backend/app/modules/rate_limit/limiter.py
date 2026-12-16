@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
-import time
+import time as time_module
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import redis
 from redis.exceptions import RedisError
@@ -17,6 +18,7 @@ from app.modules.rate_limit.schemas import (
     RateLimitDenied,
     RateLimitGenerationStale,
     RateLimitUnavailable,
+    RatePolicySpec,
     RateReservation,
     RateReservationRequest,
     RateScopeKind,
@@ -42,6 +44,31 @@ SHORT_WINDOW_THRESHOLD_SECONDS = 60
 # authorization_deadline (message_attempts.authorization_deadline) so a
 # healthy worker never races its own reservation's expiry.
 DEFAULT_RESERVATION_TTL_SECONDS = 120
+
+
+def calendar_day_bounds(at: datetime, timezone: str) -> tuple[datetime, datetime]:
+    """The local calendar day containing `at`, as [start, end) in UTC: local
+    midnight to the next local midnight (23 or 25 hours on a DST day)."""
+    tz = ZoneInfo(timezone)
+    day = at.astimezone(tz).date()
+    start = datetime.combine(day, time(0), tzinfo=tz).astimezone(UTC)
+    end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz).astimezone(UTC)
+    return start, end
+
+
+def _window_bounds_ms(policy: RatePolicySpec, now_ms: int) -> dict[str, int]:
+    """For a CALENDAR_DAY policy, the day's start and end in ms; the same bucket
+    key and entries as a rolling window, only the cutoff differs, so a switch from
+    rolling to calendar keeps what was already sent today (no double quota)."""
+    if policy.window_kind != "CALENDAR_DAY":
+        return {}
+    start, end = calendar_day_bounds(
+        datetime.fromtimestamp(now_ms / 1000, tz=UTC), policy.timezone
+    )
+    return {
+        "window_start_ms": int(start.timestamp() * 1000),
+        "window_end_ms": int(end.timestamp() * 1000),
+    }
 
 
 def _mode_for_window(window_seconds: int) -> str:
@@ -105,6 +132,7 @@ class RedisRateLimiter:
         request: RateReservationRequest,
         *,
         expected_generation: int,
+        now: datetime | None = None,
     ) -> RateReservation:
         """Atomically reserve capacity across every policy in
         `request.policies`. Always checks generation/READY status, even when
@@ -117,7 +145,7 @@ class RedisRateLimiter:
         `RateLimitDenied` (healthy but capacity unavailable now), or
         `RateLimitUnavailable` (Redis itself failed).
         """
-        now_ms = int(time.time() * 1000)
+        now_ms = int((now.timestamp() if now else time_module.time()) * 1000)
         reservation_id = str(uuid.uuid4())
         scopes_payload = [
             {
@@ -130,6 +158,7 @@ class RedisRateLimiter:
                 "min_spacing_seconds": policy.min_spacing_seconds,
                 "mode": _mode_for_window(policy.window_seconds),
                 "quantity": request.quantity,
+                **_window_bounds_ms(policy, now_ms),
             }
             for policy in request.policies
         ]

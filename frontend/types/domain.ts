@@ -442,11 +442,13 @@ export type SmtpUpdateInput = {
 // A reason a mailbox is not sending (backend/app/modules/safety/holds_service.py).
 export type SafetyHold = {
   id: string;
-  kind: "HIGH_BOUNCE_RATE" | "RESYNC" | "OTHER";
+  kind: "HIGH_BOUNCE_RATE" | "SENDER_BLOCKED" | "SENDING_LIMIT" | "RESYNC" | "OTHER";
   status: "ACTIVE" | "RESOLVED";
   reason: string;
   created_at: string;
   resolved_at: string | null;
+  // A sending-limit hold resumes by itself at this time; null = a person releases it.
+  resume_at?: string | null;
 };
 
 // How much one mailbox may send (backend/app/modules/rate_limit/policy_service.py).
@@ -459,11 +461,14 @@ export type MailboxLimits = {
   default_min_spacing_seconds: number;
   max_daily_cap: number;
   max_spacing_seconds: number;
+  // The day the cap counts in: local midnight to midnight (IANA name).
+  timezone?: string | null;
 };
 
 export type MailboxLimitsInput = {
   daily_cap: number;
   min_spacing_seconds: number;
+  timezone?: string;
 };
 
 export type MailboxTestSendResult = {

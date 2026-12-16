@@ -25,7 +25,7 @@ Track units explicitly: API quota units, messages, recipients and concurrent cal
 
 ## Mailbox limits and pacing (go-live)
 
-Every mailbox has one MAILBOX-kind policy row: **50 messages per rolling 24 hours, at least 60 seconds apart** by default (`MAILBOX_DEFAULT_DAILY_CAP`, `MAILBOX_DEFAULT_MIN_SPACING_SECONDS`; 1-500 per day and 0-3600 s when a person with `mailboxes.manage` edits it). Migration 0038 backfills existing mailboxes and the connect flow creates the row in the same transaction as the mailbox. Only a MAILBOX policy with a window of at least an hour counts as a volume cap.
+Every mailbox has one MAILBOX-kind policy row: **50 messages per calendar day (local midnight to midnight in the row's `timezone`; new mailboxes `MAILBOX_DEFAULT_TIMEZONE`), at least 60 seconds apart** by default (`MAILBOX_DEFAULT_DAILY_CAP`, `MAILBOX_DEFAULT_MIN_SPACING_SECONDS`; 1-500 per day and 0-3600 s when a person with `mailboxes.manage` edits it). Migration 0038 backfills existing mailboxes and the connect flow creates the row in the same transaction as the mailbox. Only a MAILBOX policy with a window of at least an hour counts as a volume cap.
 
 **Absence is not unlimited for a mailbox.** The general rule above (no row, no cap from that scope) still holds for workspace, campaign and platform scopes, but a CAMPAIGN message whose mailbox has no such cap is deferred (`mailbox_limits_missing`) and never sent.
 
@@ -76,3 +76,14 @@ Tests: simultaneous multi-scope acquisition (no partial debit), duplicate reserv
 ## Open Decisions and definition of done
 
 Approve numerical policies, exact units per provider operation, refund rules, Redis topology, recovery thresholds and operational SLOs. Technical default is conservative accounting and no sending with unknown limiter state. Implementation is complete only when cap/reconstruction tests pass and quota configuration has current provider review. Related: [scheduler](SCHEDULER.md), [workers](WORKERS.md), [database](../database/DATABASE.md).
+
+
+## Calendar-day mailbox cap (0050)
+
+Migration 0050 turned every 86400-second MAILBOX row from `ROLLING` into `CALENDAR_DAY` (same row, limit and spacing; timezone from the newest campaign using the mailbox). The Redis bucket key has no window kind, so the same key and entries are used: `reserve.lua` only prunes from local midnight instead of now-24h, and a denial waits until the next local midnight. Today's calendar count is a subset of the rolling count, so the switch never gives extra quota. Anything that took a reservation and reached the provider uses quota (no refunds, as before). The capacity debit scope of a CALENDAR_DAY policy records its day bounds.
+
+This daily number is the only one: it is set on the mailbox page (`PUT .../mailboxes/{id}/limits`, with an optional `timezone`), the send worker enforces it, the daily allocator plans with it, and the RevenueOS brain plans with it (it reads `brain_email_mailboxes.daily_cap`, and no longer sends a campaign `daily_limit` of its own).
+
+## Sending-limit cooldown (5.4.5)
+
+`550 5.4.5 Daily user sending limit exceeded` is classified `SENDING_LIMIT` (safety/rejections.py), not `SENDER_BLOCKED`. The send worker, a DSN, or a controlled test places a mailbox hold (`auto-limit:` identity) with `resume_at` = last limit refusal + `LIMIT_COOLDOWN_HOURS` (24), doubled for each earlier limit hold within `LIMIT_REPEAT_WINDOW_DAYS` (14); past `LIMIT_COOLDOWN_MAX_HOURS` (96) `resume_at` is empty and a person must release it. The message goes back to RETRY_SCHEDULED (`hold_reason = sending_limit`) without using a retry and never goes to review. The scheduler queues `campaigns.resume_limit_holds` every `LIMIT_RESUME_INTERVAL_SECONDS` for workspaces with a held mailbox; it resolves due holds and touches nothing else (a PAUSED campaign stays PAUSED; the claim query only takes RUNNING campaigns). A hold placed before 0050 as `auto-block:` with 5.4.5 text is recognised by its reason and handled the same way. `5.7.1` / answer/69585 stays a block that a person releases.

@@ -51,6 +51,7 @@ ResolverFn = Callable[..., ResolvedTarget]
 # UNCLEAR keeps the category the bare SMTP code gives.
 _CATEGORY_BY_REJECTION = {
     Rejection.SENDER_BLOCKED: ErrorCategory.SENDER_BLOCKED,
+    Rejection.SENDING_LIMIT: ErrorCategory.SENDING_LIMIT,
     Rejection.RECIPIENT_POLICY: ErrorCategory.RECIPIENT_POLICY,
     Rejection.BAD_RECIPIENT: ErrorCategory.PERMANENT_RECIPIENT_FAILURE,
 }

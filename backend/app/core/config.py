@@ -85,6 +85,49 @@ class Settings(BaseSettings):
     # emails sent since then, once at least this many were sent.
     hold_min_sends_after_release: int = Field(default=5, ge=1, le=1000)
 
+    # The daily cap counts per calendar day in this timezone for a new mailbox
+    # (rate_limit/policy_service.py). Migration 0050 set existing mailboxes from
+    # their campaigns; a manager can change it on the mailbox page.
+    mailbox_default_timezone: str = "Asia/Kolkata"
+
+    # "Daily user sending limit exceeded" (5.4.5): the mailbox stops and resumes
+    # by itself this long after the last refusal.
+    # Each further limit hold within limit_repeat_window_days doubles the wait;
+    # once the wait would pass limit_cooldown_max_hours a person must release it.
+    limit_cooldown_hours: int = Field(default=24, ge=1, le=720)
+    limit_cooldown_max_hours: int = Field(default=96, ge=1, le=2160)
+    limit_repeat_window_days: int = Field(default=14, ge=1, le=365)
+    # How often the scheduler looks for limit holds whose wait is over.
+    limit_resume_interval_seconds: int = Field(default=60, ge=5, le=3600)
+
+    # Daily allocator (scheduler/allocator.py): instead of each campaign planning
+    # exact send times on its own, each mailbox's emails for the day are spread
+    # over what is left of the send window, across all its campaigns. "legacy"
+    # keeps the old per-campaign times everywhere except the workspaces listed in
+    # allocator_workspace_ids; "allocator" uses it for every workspace.
+    scheduling_mode: Literal["legacy", "allocator"] = "legacy"
+    allocator_workspace_ids: list[UUID] = Field(default_factory=list)
+    allocator_interval_seconds: int = Field(default=60, ge=5, le=3600)
+    # Each day sends a random share between (1 - this) and all of the daily cap.
+    allocator_daily_variation: float = Field(default=0.15, ge=0, lt=1)
+    # Never plan more emails than fit at this average gap in what is left of the
+    # window; the rest move to the next working day.
+    allocator_min_avg_gap_seconds: int = Field(default=420, ge=1, le=86_400)
+    # Less window left than this: nothing more is planned today.
+    allocator_late_start_cutoff_minutes: int = Field(default=60, ge=0, le=1440)
+    # Gaps vary around the average (lognormal spread); never below the
+    # mailbox's own min spacing.
+    allocator_gap_spread: float = Field(default=0.5, ge=0, le=2)
+    # Up to this many quiet periods a day, each this many minutes.
+    allocator_quiet_periods_max: int = Field(default=2, ge=0, le=10)
+    allocator_quiet_min_minutes: int = Field(default=20, ge=0, le=600)
+    allocator_quiet_max_minutes: int = Field(default=60, ge=0, le=600)
+    # An allocated time missed by more than this (a pause, a hold) is never sent
+    # late in a burst: the email goes back to the allocator.
+    allocator_claim_grace_minutes: int = Field(default=10, ge=1, le=240)
+    # The most waiting emails one mailbox's pass looks at.
+    allocator_max_candidates: int = Field(default=1000, ge=10, le=100_000)
+
     scheduler_enabled: bool = True
     scheduler_poll_seconds: float = Field(default=5.0, gt=0, le=300)
     scheduler_batch_size: int = Field(default=50, ge=1, le=1000)
@@ -262,6 +305,20 @@ class Settings(BaseSettings):
     @classmethod
     def uppercase_log_level(cls, value: str) -> str:
         return value.upper()
+
+    def uses_allocator(self, workspace_id: UUID | str) -> bool:
+        """Whether this workspace's emails get their times from the daily allocator."""
+        return self.scheduling_mode == "allocator" or str(workspace_id) in {
+            str(w) for w in self.allocator_workspace_ids
+        }
+
+    @field_validator("mailbox_default_timezone", mode="after")
+    @classmethod
+    def known_timezone(cls, value: str) -> str:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(value)  # raises for an unknown name
+        return value
 
     @field_validator("database_url", mode="after")
     @classmethod

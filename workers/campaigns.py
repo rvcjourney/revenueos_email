@@ -1202,3 +1202,39 @@ def retry_planning_job(
         kwargs=kwargs,
         queue="campaigns",
     )
+
+
+@celery_app.task(name="campaigns.allocate_mailbox_day", queue="campaigns")
+def allocate_mailbox_day(workspace_id: str, mailbox_id: str) -> int:
+    """Give today's waiting campaign emails of one mailbox their send times
+    (scheduler/allocator.py). Safe to repeat or run twice at once: it only
+    appends after the last slot, under a per-mailbox advisory lock."""
+    from app.modules.scheduler.allocation_service import AllocationService
+
+    settings = Settings.current()
+    ws_uuid = UUID(workspace_id)
+    if not settings.uses_allocator(ws_uuid):
+        return 0
+    with SessionLocal() as session:
+        written = AllocationService(session, settings).allocate_mailbox(
+            workspace_id=ws_uuid, mailbox_id=UUID(mailbox_id), now=datetime.now(UTC)
+        )
+        session.commit()
+    return written
+
+
+@celery_app.task(name="campaigns.resume_limit_holds", queue="campaigns")
+def resume_limit_holds(workspace_id: str) -> int:
+    """Resolve the workspace's sending-limit holds whose wait is over
+    (safety/limits.py). Never touches campaigns: a PAUSED one stays PAUSED."""
+    from app.db.context import enter_worker_scope
+    from app.modules.safety.limits import resume_due_limit_holds
+
+    ws_uuid = UUID(workspace_id)
+    with SessionLocal() as session:
+        enter_worker_scope(session, workspace_id=ws_uuid, role_name="app_worker_general")
+        resolved = resume_due_limit_holds(
+            session, workspace_id=ws_uuid, now=datetime.now(UTC)
+        )
+        session.commit()
+    return resolved

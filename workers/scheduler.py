@@ -37,6 +37,9 @@ class SchedulerRuntime:
         self._reconcile_cursor: UUID | None = None
         # Lost planning-task repair (ADR-0020 follow-up).
         self._planning_recovery_last_run = float("-inf")
+        # Daily allocator (scheduler/allocator.py) and sending-limit resume.
+        self._allocator_last_run = float("-inf")
+        self._limit_resume_last_run = float("-inf")
 
     def stop(self, signum: int | None = None, frame: object | None = None) -> None:
         logger.info("Scheduler shutdown requested")
@@ -161,6 +164,22 @@ class SchedulerRuntime:
         except Exception:
             logger.exception("Error during planning-job recovery")
 
+        # 7f. Daily allocator: give waiting campaign emails today's send times
+        try:
+            queued = self._dispatch_allocator()
+            if queued > 0:
+                logger.info(f"Scheduler queued allocation for {queued} mailboxes")
+        except Exception:
+            logger.exception("Error during allocator dispatch")
+
+        # 7g. Resume mailboxes whose sending-limit wait is over
+        try:
+            queued = self._dispatch_limit_resume()
+            if queued > 0:
+                logger.info(f"Scheduler queued limit-hold resume for {queued} workspaces")
+        except Exception:
+            logger.exception("Error during limit-hold resume dispatch")
+
         # 8. Discover and enqueue due mailbox reply syncs (Phase 13)
         if self.settings.reply_sync_enabled:
             # Nothing is ever dispatched for a mailbox without a sync state, so
@@ -258,6 +277,52 @@ class SchedulerRuntime:
                 queue="campaigns",
             )
         return len(campaigns)
+
+    def _dispatch_allocator(self) -> int:
+        """Queue one allocation task per allocator mailbox with waiting emails."""
+        now = time.monotonic()
+        if now - self._allocator_last_run < self.settings.allocator_interval_seconds:
+            return 0
+        self._allocator_last_run = now
+
+        from datetime import UTC, datetime
+
+        from app.modules.scheduler.repository import SchedulerRepository
+
+        from workers.celery_app import celery_app
+
+        with session_scope(self.settings) as session:
+            pairs = SchedulerRepository(session).find_allocator_mailboxes(
+                settings=self.settings, now=datetime.now(UTC)
+            )
+        for workspace_id, mailbox_id in pairs:
+            celery_app.send_task(
+                "campaigns.allocate_mailbox_day",
+                kwargs={"workspace_id": str(workspace_id), "mailbox_id": str(mailbox_id)},
+                queue="campaigns",
+            )
+        return len(pairs)
+
+    def _dispatch_limit_resume(self) -> int:
+        """Queue a limit-hold resume check for each workspace with a held mailbox."""
+        now = time.monotonic()
+        if now - self._limit_resume_last_run < self.settings.limit_resume_interval_seconds:
+            return 0
+        self._limit_resume_last_run = now
+
+        from app.modules.scheduler.repository import SchedulerRepository
+
+        from workers.celery_app import celery_app
+
+        with session_scope(self.settings) as session:
+            workspaces = SchedulerRepository(session).find_workspaces_with_held_mailboxes()
+        for workspace_id in workspaces:
+            celery_app.send_task(
+                "campaigns.resume_limit_holds",
+                kwargs={"workspace_id": str(workspace_id)},
+                queue="campaigns",
+            )
+        return len(workspaces)
 
     def _dispatch_personalization(self) -> int:
         """Queue a generation task for each RUNNING campaign that has due

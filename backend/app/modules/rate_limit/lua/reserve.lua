@@ -18,7 +18,11 @@
 -- ARGV[4] = reservation_ttl_seconds
 -- ARGV[5] = scopes_json: JSON array of
 --   {kind, scope_key, unit, window_seconds, limit_value, cooldown_seconds,
---    min_spacing_seconds, mode ("TOKEN_BUCKET"|"ROLLING_WINDOW"), quantity}
+--    min_spacing_seconds, mode ("TOKEN_BUCKET"|"ROLLING_WINDOW"), quantity,
+--    window_start_ms?, window_end_ms?}
+--   window_start_ms/window_end_ms (a CALENDAR_DAY policy): count entries since
+--   window_start_ms (local midnight) instead of now - window_seconds. Same key
+--   and entries either way, so switching keeps today's count.
 --
 -- Returns a JSON-encoded result table:
 --   success: {ok=true, reservation_id, generation, granted_at_ms}
@@ -104,12 +108,21 @@ for i, scope in ipairs(scopes) do
             -- ROLLING_WINDOW: pruning expired entries is always safe, even
             -- if this reservation is ultimately denied -- it never grants
             -- unearned capacity, only reclaims already-expired capacity.
-            redis.call('ZREMRANGEBYSCORE', bkey, '-inf', now_ms - (scope.window_seconds * 1000))
+            -- Rolling: drop entries at or before now - window (as before). Calendar
+            -- day: drop entries before local midnight; one at midnight is today's.
+            local cutoff = now_ms - (scope.window_seconds * 1000)
+            if scope.window_start_ms then
+                cutoff = '(' .. scope.window_start_ms
+            end
+            redis.call('ZREMRANGEBYSCORE', bkey, '-inf', cutoff)
             local count = redis.call('ZCARD', bkey)
             if count + scope.quantity > scope.limit_value then
                 granted = false
                 local oldest = redis.call('ZRANGE', bkey, 0, 0, 'WITHSCORES')
-                if oldest and oldest[2] then
+                if scope.window_end_ms then
+                    -- Calendar day: capacity comes back at the next local midnight.
+                    wait_ms = math.max(wait_ms, scope.window_end_ms - now_ms)
+                elseif oldest and oldest[2] then
                     wait_ms = math.max(wait_ms, (tonumber(oldest[2]) + (scope.window_seconds * 1000)) - now_ms)
                 else
                     wait_ms = math.max(wait_ms, scope.window_seconds * 1000)

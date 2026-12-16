@@ -1,7 +1,8 @@
 """Listing and releasing a mailbox's safety holds, as the signed-in person.
 
-A hold is placed by automatic protection (a critical bounce rate) or by reply sync
-(a provider checkpoint that expired). While one is active the mailbox does not
+A hold is placed by automatic protection (a critical bounce rate, our provider
+blocking or limiting the mailbox) or by reply sync (a provider checkpoint that
+expired). A sending-limit hold also resumes by itself at `resume_at`. While one is active the mailbox does not
 send. Only a person with the mailboxes.manage permission can release one, and each
 release is recorded in the audit log.
 """
@@ -21,12 +22,17 @@ from app.core.audit import record_user_audit
 from app.core.errors import AppError
 from app.modules.safety.blocks import AUTO_BLOCK_PREFIX
 from app.modules.safety.evaluator import AUTO_BOUNCE_PREFIX
+from app.modules.safety.limits import is_limit_hold
 
-HoldKind = Literal["HIGH_BOUNCE_RATE", "SENDER_BLOCKED", "RESYNC", "OTHER"]
+HoldKind = Literal[
+    "HIGH_BOUNCE_RATE", "SENDER_BLOCKED", "SENDING_LIMIT", "RESYNC", "OTHER"
+]
 _RESYNC_PREFIX = "resync:"
 
 
-def hold_kind(source_work_identity: str) -> HoldKind:
+def hold_kind(source_work_identity: str, reason: str = "") -> HoldKind:
+    if is_limit_hold(source_work_identity, reason):
+        return "SENDING_LIMIT"
     if source_work_identity.startswith(AUTO_BOUNCE_PREFIX):
         return "HIGH_BOUNCE_RATE"
     if source_work_identity.startswith(AUTO_BLOCK_PREFIX):
@@ -43,20 +49,24 @@ class SafetyHoldOut(BaseModel):
     reason: str
     created_at: datetime
     resolved_at: datetime | None = None
+    # A sending-limit hold resumes by itself at this time (safety/limits.py);
+    # None = a person must release it.
+    resume_at: datetime | None = None
 
 
 def _out(row: Any) -> SafetyHoldOut:
     return SafetyHoldOut(
         id=row["id"],
-        kind=hold_kind(row["source_work_identity"]),
+        kind=hold_kind(row["source_work_identity"], row["reason"]),
         status=row["status"],
         reason=row["reason"],
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
+        resume_at=row["resume_at"],
     )
 
 
-_COLUMNS = "id, source_work_identity, status, reason, created_at, resolved_at"
+_COLUMNS = "id, source_work_identity, status, reason, created_at, resolved_at, resume_at"
 
 
 class SafetyHoldService:
@@ -142,7 +152,7 @@ class SafetyHoldService:
             target_id=mailbox_id,
             after_state={
                 "hold_id": str(hold_id),
-                "kind": hold_kind(row["source_work_identity"]),
+                "kind": hold_kind(row["source_work_identity"], row["reason"]),
                 "reason": row["reason"],
             },
         )

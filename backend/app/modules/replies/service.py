@@ -50,6 +50,9 @@ from app.modules.safety.blocks import (
     hold_mailbox_for_block,
 )
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
+from app.modules.safety.limits import (
+    hold_mailbox_for_limit,
+)
 from app.modules.safety.rejections import Rejection
 
 logger = logging.getLogger(__name__)
@@ -686,6 +689,26 @@ class ReplySyncService:
         enter_worker_scope(
             self.session, workspace_id=workspace_id, role_name="app_worker_general"
         )
+        if report.rejection == Rejection.SENDING_LIMIT:
+            # Our provider's daily limit: temporary, the hold resumes by itself.
+            guarded_hold(
+                self.session,
+                lambda: hold_mailbox_for_limit(
+                    self.session,
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    evidence_key=f"dsn:{normalized.provider_message_id}",
+                    server_text=report.diagnostic or report.status_code,
+                    now=datetime.now(UTC),
+                ),
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+            )
+            logger.warning(
+                "dsn_sending_limit",
+                extra={"workspace_id": str(workspace_id), "mailbox_id": str(mailbox_id)},
+            )
+            return
         if report.rejection == Rejection.SENDER_BLOCKED:
             # Our own provider refused our account, not this recipient: hold the
             # mailbox; no bounce is recorded and nobody is suppressed. The email

@@ -38,7 +38,7 @@ from app.modules.mailboxes.providers.base import (
 )
 from app.modules.mailboxes.providers.message_builder import generate_message_id
 from app.modules.mailboxes.providers.registry import ProviderRegistry
-from app.modules.rate_limit.limiter import RedisRateLimiter
+from app.modules.rate_limit.limiter import RedisRateLimiter, calendar_day_bounds
 from app.modules.rate_limit.policy_service import has_mailbox_volume_cap
 from app.modules.rate_limit.repository import RatePolicyRepository
 from app.modules.rate_limit.schemas import (
@@ -455,6 +455,19 @@ class SendingService:
                     "limit_value": p.limit_value,
                 },
                 "window_kind": p.window_kind,
+                # The day the limiter counted this send in (its own clock), so
+                # the durable row and the Redis entry agree at midnight.
+                **(
+                    dict(
+                        zip(
+                            ("bucket_start_at", "bucket_end_at"),
+                            calendar_day_bounds(reservation.granted_at, p.timezone),
+                            strict=True,
+                        )
+                    )
+                    if p.window_kind == "CALENDAR_DAY"
+                    else {}
+                ),
             }
             for p in policies
         ]
@@ -465,6 +478,7 @@ class SendingService:
             unit=CAPACITY_UNIT,
             quantity=1,
             scopes=scope_rows,
+            authorized_at=reservation.granted_at,
         )
 
         transitioned = self.repository.transition_message_to_sending(
@@ -969,7 +983,7 @@ class SendingService:
                 attempt_id=attempt_id,
             )
 
-        if send_result.error_category == "SENDER_BLOCKED":
+        if send_result.error_category in ("SENDER_BLOCKED", "SENDING_LIMIT"):
             return self._requeue_for_sender_block(ctx, attempt_id, send_result)
 
         if send_result.error_category == "RATE_LIMIT":
@@ -1067,12 +1081,17 @@ class SendingService:
     ) -> SendOutcome:
         """Our own provider refused our account or message: hold the mailbox and
         put the message back. It is not the recipient's fault, so no retry is
-        used up and nobody is suppressed. After `max_block_requeues` the message
-        waits for a person instead (still not FAILED)."""
-        earlier = self.repository.count_sender_block_attempts(
-            workspace_id=ctx.workspace_id, message_id=ctx.message_id
+        used up and nobody is suppressed. After `max_block_requeues` blocks the
+        message waits for a person instead (still not FAILED). A daily sending
+        limit (SENDING_LIMIT) is temporary: its hold resumes by itself
+        (safety/limits.py) and it never sends the message to review."""
+        limit = send_result.error_category == "SENDING_LIMIT"
+        review = not limit and (
+            self.repository.count_sender_block_attempts(
+                workspace_id=ctx.workspace_id, message_id=ctx.message_id
+            )
+            >= self.settings.max_block_requeues
         )
-        review = earlier >= self.settings.max_block_requeues
         retry_at = datetime.now(UTC) + (
             timedelta(minutes=self.settings.sender_block_review_recheck_minutes)
             if review
@@ -1084,26 +1103,42 @@ class SendingService:
             attempt_id=attempt_id,
             message_status="RETRY_SCHEDULED",
             evidence_state="REJECTED",
-            error_category="SENDER_BLOCKED",
+            error_category=send_result.error_category,
             error_code=send_result.error_code,
             provider_response=send_result.provider_response,
             retry_count=ctx.retry_count,
             next_retry_at=retry_at,
             due_at=retry_at,
-            hold_reason=SENDER_BLOCK_REVIEW if review else "sender_blocked",
+            hold_reason=(
+                "sending_limit"
+                if limit
+                else SENDER_BLOCK_REVIEW
+                if review
+                else "sender_blocked"
+            ),
         )
         if applied == FINALIZE_LATE:
             return self._late_result(ctx, attempt_id, "REJECTED")
-        self.repository.hold_mailbox_for_block(
-            workspace_id=ctx.workspace_id,
-            mailbox_id=ctx.mailbox_id,
-            evidence_key=str(attempt_id),
-            server_text=send_result.provider_response,
-        )
+        if limit:
+            self.repository.hold_mailbox_for_limit(
+                workspace_id=ctx.workspace_id,
+                mailbox_id=ctx.mailbox_id,
+                evidence_key=str(attempt_id),
+                server_text=send_result.provider_response,
+            )
+        else:
+            self.repository.hold_mailbox_for_block(
+                workspace_id=ctx.workspace_id,
+                mailbox_id=ctx.mailbox_id,
+                evidence_key=str(attempt_id),
+                server_text=send_result.provider_response,
+            )
         self._audit(
             ctx,
             action=(
-                "message.sender_block_review"
+                "message.sending_limit_requeued"
+                if limit
+                else "message.sender_block_review"
                 if review
                 else "message.sender_block_requeued"
             ),
@@ -1112,7 +1147,7 @@ class SendingService:
         return SendOutcome(
             message_id=ctx.message_id,
             outcome="RETRY_SCHEDULED",
-            reason="SENDER_BLOCKED",
+            reason=str(send_result.error_category),
             attempt_id=attempt_id,
         )
 

@@ -98,6 +98,7 @@ class SchedulerService:
         candidates = self.repository.find_due_messages(
             limit=limit * 2,  # Fetch slightly wider candidate pool for fairness filtering
             authoritative_now=authoritative_now,
+            settings=self.settings,
         )
 
         if not candidates:
@@ -131,6 +132,7 @@ class SchedulerService:
                     message_id=cand.id,
                     lease_seconds=lease_seconds,
                     authoritative_now=authoritative_now,
+                    settings=self.settings,
                 )
                 self.session.commit()
 

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -16,7 +17,11 @@ from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 # The unit the send path reserves capacity in (sending/service.py CAPACITY_UNIT;
 # a test keeps the two equal).
 MAILBOX_LIMIT_UNIT = "MESSAGE"
-# A mailbox's volume limit is one MAILBOX-kind row over a rolling 24 hours.
+# A mailbox's volume limit is one MAILBOX-kind row per local calendar day
+# (CALENDAR_DAY, window 86400, counted from midnight in the row's timezone;
+# migration 0050 moved the rolling 24-hour rows over). This one number is what the
+# send-time limiter enforces, what the daily allocator and pacing plan with, and
+# what the brain reads (brain_email_mailboxes.daily_cap).
 DAILY_WINDOW_SECONDS = 86_400
 MIN_DAILY_CAP = 1
 MAX_DAILY_CAP = 500
@@ -43,15 +48,17 @@ _UPSERT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         window_kind, min_spacing_seconds)
+         window_kind, min_spacing_seconds, timezone)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, 'ROLLING', :min_spacing_seconds)
+         :limit_value, 'CALENDAR_DAY', :min_spacing_seconds,
+         COALESCE(:timezone, :default_timezone))
     ON CONFLICT (workspace_id, mailbox_id, unit, window_seconds, window_kind)
         WHERE kind = 'MAILBOX'
     DO UPDATE SET limit_value = EXCLUDED.limit_value,
-                  min_spacing_seconds = EXCLUDED.min_spacing_seconds
-    RETURNING limit_value, min_spacing_seconds
+                  min_spacing_seconds = EXCLUDED.min_spacing_seconds,
+                  timezone = COALESCE(:timezone, tenant_rate_policies.timezone)
+    RETURNING limit_value, min_spacing_seconds, timezone
     """
 )
 
@@ -59,10 +66,10 @@ _INSERT_DEFAULT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         window_kind, min_spacing_seconds)
+         window_kind, min_spacing_seconds, timezone)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, 'ROLLING', :min_spacing_seconds)
+         :limit_value, 'CALENDAR_DAY', :min_spacing_seconds, :timezone)
     ON CONFLICT DO NOTHING
     """
 )
@@ -90,6 +97,7 @@ def insert_default_mailbox_limit(
             "window_seconds": DAILY_WINDOW_SECONDS,
             "limit_value": settings.mailbox_default_daily_cap,
             "min_spacing_seconds": settings.mailbox_default_min_spacing_seconds,
+            "timezone": settings.mailbox_default_timezone,
         },
     )
 
@@ -97,12 +105,26 @@ def insert_default_mailbox_limit(
 class MailboxLimitsIn(BaseModel):
     daily_cap: int = Field(ge=MIN_DAILY_CAP, le=MAX_DAILY_CAP)
     min_spacing_seconds: int = Field(ge=0, le=MAX_SPACING_SECONDS)
+    # The day the cap counts in (local midnight to midnight). None keeps it.
+    timezone: str | None = Field(default=None, min_length=1, max_length=100)
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("unknown timezone") from exc
+        return value
 
 
 class MailboxLimitsOut(BaseModel):
     # None when the mailbox has no limit row: it cannot send until one is set.
     daily_cap: int | None
     min_spacing_seconds: int | None
+    # The cap counts per calendar day in this timezone.
+    timezone: str | None = None
     configured: bool
     default_daily_cap: int
     default_min_spacing_seconds: int
@@ -136,6 +158,7 @@ class MailboxLimitsService:
         return MailboxLimitsOut(
             daily_cap=row["limit_value"] if row else None,
             min_spacing_seconds=row["min_spacing_seconds"] if row else None,
+            timezone=row["timezone"] if row else None,
             configured=row is not None,
             default_daily_cap=self.settings.mailbox_default_daily_cap,
             default_min_spacing_seconds=self.settings.mailbox_default_min_spacing_seconds,
@@ -147,11 +170,12 @@ class MailboxLimitsService:
             self.session.execute(
                 text(
                     """
-                    SELECT limit_value, min_spacing_seconds
+                    SELECT limit_value, min_spacing_seconds, timezone
                     FROM public.tenant_rate_policies
                     WHERE workspace_id = :workspace_id AND mailbox_id = :mailbox_id
                       AND kind = 'MAILBOX' AND unit = :unit
-                      AND window_seconds = :window_seconds AND window_kind = 'ROLLING'
+                      AND window_seconds = :window_seconds
+                      AND window_kind = 'CALENDAR_DAY'
                     """
                 ),
                 {
@@ -180,6 +204,8 @@ class MailboxLimitsService:
                     "window_seconds": DAILY_WINDOW_SECONDS,
                     "limit_value": payload.daily_cap,
                     "min_spacing_seconds": payload.min_spacing_seconds,
+                    "timezone": payload.timezone,
+                    "default_timezone": self.settings.mailbox_default_timezone,
                 },
             )
             .mappings()
@@ -194,6 +220,7 @@ class MailboxLimitsService:
             after_state={
                 "daily_cap": payload.daily_cap,
                 "min_spacing_seconds": payload.min_spacing_seconds,
+                "timezone": row["timezone"] if row else payload.timezone,
             },
         )
         return self._out(row)

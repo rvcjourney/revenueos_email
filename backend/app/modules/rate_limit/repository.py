@@ -139,7 +139,7 @@ class RatePolicyRepository:
                     text(
                         f"""
                     SELECT id, unit, window_seconds, limit_value, cooldown_seconds,
-                           min_spacing_seconds, version, window_kind
+                           min_spacing_seconds, version, window_kind, timezone
                     FROM public.tenant_rate_policies
                     WHERE {where_clause} AND unit = :unit
                     """
@@ -169,6 +169,7 @@ class RatePolicyRepository:
                         min_spacing_seconds=row["min_spacing_seconds"],
                         policy_version=row["version"],
                         window_kind=row["window_kind"],
+                        timezone=row["timezone"] or "UTC",
                     )
                 )
 

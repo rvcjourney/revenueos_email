@@ -187,6 +187,7 @@ _FAILURE_LABELS = {
     "PERMANENT_RECIPIENT_FAILURE": "Recipient address rejected",
     "POLICY_REJECTION": "Rejected by provider policy",
     "SENDER_BLOCKED": "Our email provider is blocking this mailbox",
+    "SENDING_LIMIT": "Our email provider's daily sending limit was reached",
     "RECIPIENT_POLICY": "Refused by the recipient's server policy",
     "NETWORK_ERROR": "Network error",
     "CONFIGURATION_FAILURE": "Mailbox configuration problem",

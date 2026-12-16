@@ -67,3 +67,17 @@ Measure discovery lag, oldest due message, outbox age, expired claims, invalidat
 Approve window/DST/elapsed-wait UX, exact batch/lease/polling thresholds and fairness objectives. Recommended defaults above make behavior reviewable; no numerical service level is claimed as approved. Beat versus a dedicated polling process remains an operational choice with the same database protocol.
 
 Implementation must prove multi-scheduler claims, publication crash windows, complete Redis loss, queue task lost after publication, worker crash before/after authorization, stale generation, schedule edits during dispatch, overdue fairness, DST folds/gaps, midnight/window boundaries, clock skew and cross-tenant discovery/mutation separation. Release requires due-query plan review at expected volume and verified recovery without duplicate external sends. Related: [queues](QUEUES.md), [rate limiting](RATE_LIMITING.md), [database](../database/DATABASE.md).
+
+
+## Daily allocator (`SCHEDULING_MODE`, 0050)
+
+Behind `SCHEDULING_MODE` (`legacy` default) or `ALLOCATOR_WORKSPACE_IDS` (a JSON list of workspace ids). In an allocator workspace a campaign message is claimed only inside its allocated slot: `allocated_at <= now`, not older than `ALLOCATOR_CLAIM_GRACE_MINUTES`, and `due_at <= allocated_at` (discovery and the locked re-read in `claim_due_message`). `due_at` keeps meaning "eligible from". Controlled test sends are never gated.
+
+Every `ALLOCATOR_INTERVAL_SECONDS` the scheduler finds allocator mailboxes that can send and have a waiting campaign email without a live slot, and queues `campaigns.allocate_mailbox_day` per mailbox. That task (app_worker_general, per-mailbox advisory lock; `scheduler/allocation_service.py`, planning in `scheduler/allocator.py`, pure):
+
+- today = the mailbox's calendar day (its limit row's timezone); target = the cap lowered at random by up to `ALLOCATOR_DAILY_VARIATION` (never raised), minus attempts started today (all of them, as the limiter counts) and live allocations for today, across all the mailbox's campaigns; each campaign's `daily_limit` share also applies;
+- slots are spread over what is left of today's windows with uneven (log-normal, `ALLOCATOR_GAP_SPREAD`) gaps and up to `ALLOCATOR_QUIET_PERIODS_MAX` quiet periods, never below the mailbox spacing; at most as many as fit at `ALLOCATOR_MIN_AVG_GAP_SECONDS`; nothing when less than `ALLOCATOR_LATE_START_CUTOFF_MINUTES` is left. What does not fit is not squeezed: it waits for the next working day;
+- due follow-ups (step position > 1) first, then first emails taking turns between campaigns; never two in a row to the same recipient domain; never before a message's `due_at`;
+- it only appends after the last live slot of the day.
+
+A slot missed by a pause, hold or outage goes stale and is never claimed; the message becomes a candidate again, so resuming a campaign or a mailbox never sends overdue emails in a burst. Switch one workspace: set `ALLOCATOR_WORKSPACE_IDS='["<workspace uuid>"]'` on the scheduler and campaign workers and restart them. Switching back to legacy: remove it; allocations are then ignored.

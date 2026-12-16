@@ -54,6 +54,10 @@ _REFUSAL_TEXT = {
         "Your email provider is blocking this mailbox from sending. Sending "
         "from it is paused until you release the hold."
     ),
+    "SENDING_LIMIT": (
+        "Your email provider's daily sending limit was reached. Sending from this "
+        "mailbox is paused and resumes by itself after the cooldown."
+    ),
     "RECIPIENT_POLICY": "The recipient's mail server refused it by policy.",
     "PERMANENT_RECIPIENT_FAILURE": "The recipient address does not exist.",
     "POLICY_REJECTION": "The provider refused the message by policy.",
@@ -1478,7 +1482,14 @@ class MailboxService:
                 error_code=send_result.error_code,
                 provider_response=send_result.provider_response,
             )
-            if send_result.error_category == ErrorCategory.SENDER_BLOCKED:
+            if send_result.error_category == ErrorCategory.SENDING_LIMIT:
+                self.repo.hold_mailbox_for_limit(
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    evidence_key=f"test:{message_id}",
+                    server_text=send_result.provider_response,
+                )
+            elif send_result.error_category == ErrorCategory.SENDER_BLOCKED:
                 self.repo.hold_mailbox_for_block(
                     workspace_id=workspace_id,
                     mailbox_id=mailbox_id,

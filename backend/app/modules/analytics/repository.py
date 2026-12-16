@@ -1122,6 +1122,7 @@ class AnalyticsRepository:
             "PERMANENT_RECIPIENT_FAILURE": "Invalid, nonexistent, or disabled recipient address",
             "POLICY_REJECTION": "Provider spam filter or policy bounce",
             "SENDER_BLOCKED": "Our own email provider is blocking the mailbox",
+            "SENDING_LIMIT": "Our own email provider's daily sending limit was reached",
             "RECIPIENT_POLICY": "The recipient's server refused it by policy",
             "NETWORK_ERROR": "Socket timeout or DNS resolution failure",
             "CONFIGURATION_FAILURE": "Misconfigured mailbox port or protocol settings",

@@ -31,6 +31,7 @@ export function SendingLimitsCard({
   const queryKey = ["workspace", workspaceId, "mailbox", mailboxId, "limits"];
   const [dailyCap, setDailyCap] = useState("");
   const [spacing, setSpacing] = useState("");
+  const [timezone, setTimezone] = useState("");
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
   const query = useQuery({
@@ -44,6 +45,7 @@ export function SendingLimitsCard({
     if (!limits) return;
     setDailyCap(String(limits.daily_cap ?? limits.default_daily_cap));
     setSpacing(String(limits.min_spacing_seconds ?? limits.default_min_spacing_seconds));
+    setTimezone(limits.timezone ?? "");
   }, [limits]);
 
   const capValue = whole(dailyCap);
@@ -62,6 +64,7 @@ export function SendingLimitsCard({
       setMailboxLimits(workspaceId, mailboxId, {
         daily_cap: capValue as number,
         min_spacing_seconds: spacingValue as number,
+        ...(timezone.trim() ? { timezone: timezone.trim() } : {}),
       }),
     onSuccess: (saved: MailboxLimits) => {
       queryClient.setQueryData(queryKey, saved);
@@ -91,8 +94,9 @@ export function SendingLimitsCard({
           Sending limits
         </h2>
         <p className="mt-1 text-sm text-slate-500">
-          Outly never sends more than this many emails from this mailbox in any 24 hours, and
-          waits at least this long between them. Campaigns are spread out to stay within it. New
+          Outly never sends more than this many emails from this mailbox in one day (midnight to
+          midnight in the timezone below), and waits at least this long between them. This is
+          the one daily number for the mailbox: RevenueOS plans with it too. Campaigns are spread out to stay within it. New
           mailboxes start low on purpose: raise the limit slowly as the mailbox builds a
           reputation.
         </p>
@@ -131,6 +135,13 @@ export function SendingLimitsCard({
                 inputMode="numeric"
                 value={spacing}
                 onChange={(e) => setSpacing(e.target.value)}
+                disabled={!canManage || mutation.isPending}
+              />
+            </Field>
+            <Field id="limit-timezone" label="Day counted in timezone (e.g. Asia/Kolkata)">
+              <Input
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
                 disabled={!canManage || mutation.isPending}
               />
             </Field>

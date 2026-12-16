@@ -4,8 +4,11 @@ One table decides it for both the SMTP send path (a refusal at send time) and
 delivery-status notifications found during reply sync (a refusal afterwards):
 
 * SENDER_BLOCKED   our own provider refuses our account or message. The mailbox
-                   is held, the message goes back in the queue, nobody is
-                   suppressed.
+                   is held until a person releases it, the message goes back in
+                   the queue, nobody is suppressed.
+* SENDING_LIMIT    our own provider's daily sending limit (5.4.5). Temporary: the
+                   mailbox stops and resumes by itself after a cooldown
+                   (safety/limits.py); the message goes back in the queue.
 * RECIPIENT_POLICY the recipient's server refuses by its own policy. The
                    mailbox is NOT held for one; this person's sequence stops and
                    it counts in the bounce rate.
@@ -27,6 +30,7 @@ from enum import StrEnum
 
 class Rejection(StrEnum):
     SENDER_BLOCKED = "SENDER_BLOCKED"
+    SENDING_LIMIT = "SENDING_LIMIT"
     RECIPIENT_POLICY = "RECIPIENT_POLICY"
     BAD_RECIPIENT = "BAD_RECIPIENT"
     UNCLEAR = "UNCLEAR"
@@ -41,7 +45,7 @@ REJECTION_PATTERNS: tuple[tuple[Rejection, str, str], ...] = (
         "550 5.7.1 Message rejected. ... https://support.google.com/mail/answer/69585",
     ),
     (
-        Rejection.SENDER_BLOCKED,
+        Rejection.SENDING_LIMIT,
         r"daily user sending limit exceeded|sending (?:quota|limit)s? exceeded",
         "550 5.4.5 Daily user sending limit exceeded.",
     ),
@@ -94,7 +98,7 @@ REJECTION_PATTERNS: tuple[tuple[Rejection, str, str], ...] = (
 
 # Enhanced status code prefixes, used only when no text pattern matched.
 REJECTION_CODES: tuple[tuple[str, Rejection], ...] = (
-    ("5.4.5", Rejection.SENDER_BLOCKED),
+    ("5.4.5", Rejection.SENDING_LIMIT),
     ("5.1.", Rejection.BAD_RECIPIENT),
 )
 

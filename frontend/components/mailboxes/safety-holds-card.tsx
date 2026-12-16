@@ -12,6 +12,8 @@ import type { SafetyHold } from "@/types/domain";
 
 const KIND_TITLE: Record<SafetyHold["kind"], string> = {
   HIGH_BOUNCE_RATE: "Paused: too many emails bounced",
+  SENDER_BLOCKED: "Paused: your email provider is refusing this mailbox",
+  SENDING_LIMIT: "Paused: daily sending limit reached",
   RESYNC: "Paused: inbox sync needs to catch up",
   OTHER: "Paused for safety",
 };
@@ -19,6 +21,10 @@ const KIND_TITLE: Record<SafetyHold["kind"], string> = {
 const KIND_ADVICE: Record<SafetyHold["kind"], string> = {
   HIGH_BOUNCE_RATE:
     "A high bounce rate damages a mailbox's reputation with Gmail and Outlook. Before you release it, check the list that bounced: remove bad addresses or verify the list, otherwise the mailbox will be paused again.",
+  SENDER_BLOCKED:
+    "Your provider refused the account, not the recipients. Check the account in your provider (Gmail: sign in and look for a security or sending warning) before you release it, otherwise it will be paused again.",
+  SENDING_LIMIT:
+    "Your provider's own daily limit was reached. Nothing is wrong with the recipients. Waiting emails go out again after the pause, spread over the day; a paused campaign stays paused.",
   RESYNC:
     "This clears by itself once the inbox has been fully re-read. Release it only if you are sure no replies were missed.",
   OTHER: "Release it once you have looked into the reason shown.",
@@ -80,6 +86,11 @@ export function SafetyHoldsCard({
           <li key={hold.id} className="space-y-1 text-sm text-red-900">
             <p className="font-semibold">{KIND_TITLE[hold.kind]}</p>
             <p>{hold.reason}</p>
+            {hold.resume_at ? (
+              <p className="font-medium" data-testid="hold-resumes-at">
+                Resumes at {new Date(hold.resume_at).toLocaleString()}
+              </p>
+            ) : null}
             <p className="text-red-800">{KIND_ADVICE[hold.kind]}</p>
             {canManage ? (
               <Button

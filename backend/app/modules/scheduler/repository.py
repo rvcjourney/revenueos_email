@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
-from typing import Any
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import RowMapping, text
@@ -12,7 +12,54 @@ from sqlalchemy.orm import Session
 
 from app.modules.scheduler.schemas import ClaimResult, DueMessageCandidate
 
+if TYPE_CHECKING:
+    from app.core.config import Settings
+
 logger = logging.getLogger(__name__)
+
+# A campaign message under the allocator is claimed only in its allocated slot.
+# A slot older than the grace (missed during a pause, hold or outage) is never
+# claimed: the allocator gives the message a new slot, so nothing sends in a burst.
+_ALLOCATION_GATE = (
+    "{p}allocated_at IS NOT NULL AND {p}allocated_at <= {now} "
+    "AND {p}allocated_at >= :alloc_cutoff AND {p}due_at <= {p}allocated_at"
+)
+
+
+def allocation_clause(
+    settings: Settings | None,
+    *,
+    now_expr: str,
+    authoritative_now: datetime | None,
+    prefix: str = "m.",
+    workspace_id: UUID | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """The extra WHERE text (and its params) that limits campaign claims to
+    allocated slots. Empty in legacy mode. With workspace_id the caller already
+    knows the workspace; without it the clause names the allocator workspaces."""
+    if settings is None:
+        return "", {}
+    gate = _ALLOCATION_GATE.format(p=prefix, now=now_expr)
+    now = authoritative_now or datetime.now(timezone.utc)
+    params: dict[str, Any] = {
+        "alloc_cutoff": now - timedelta(minutes=settings.allocator_claim_grace_minutes)
+    }
+    not_campaign = f"{prefix}purpose <> 'CAMPAIGN'"
+    if workspace_id is not None or settings.scheduling_mode == "allocator":
+        if workspace_id is not None and not settings.uses_allocator(workspace_id):
+            return "", {}
+        return f" AND ({not_campaign} OR ({gate}))", params
+    if not settings.allocator_workspace_ids:
+        return "", {}
+    names = []
+    for i, ws in enumerate(settings.allocator_workspace_ids):
+        params[f"alloc_ws{i}"] = str(ws)
+        names.append(f":alloc_ws{i}")
+    return (
+        f" AND ({not_campaign} OR {prefix}workspace_id NOT IN ({', '.join(names)})"
+        f" OR ({gate}))",
+        params,
+    )
 
 
 def _safe_set_role(session: Session, role_name: str) -> None:
@@ -60,6 +107,66 @@ class SchedulerRepository:
 
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def find_allocator_mailboxes(
+        self, *, settings: Settings, now: datetime, limit: int = 500
+    ) -> list[tuple[UUID, UUID]]:
+        """(workspace, mailbox) pairs under the daily allocator that can send and
+        have a waiting campaign email without a live slot."""
+        if settings.scheduling_mode != "allocator" and not settings.allocator_workspace_ids:
+            return []
+        _safe_set_role(self.session, "app_scheduler")
+        _safe_set_workspace(self.session, None)
+        params: dict[str, Any] = {
+            "limit": limit,
+            "cutoff": now - timedelta(minutes=settings.allocator_claim_grace_minutes),
+            "horizon": now + timedelta(days=1),
+        }
+        ws_filter = ""
+        if settings.scheduling_mode != "allocator":
+            names = []
+            for i, ws in enumerate(settings.allocator_workspace_ids):
+                params[f"aw{i}"] = str(ws)
+                names.append(f":aw{i}")
+            ws_filter = f"AND m.workspace_id IN ({', '.join(names)})"
+        rows = self.session.execute(
+            text(
+                f"""
+                SELECT DISTINCT m.workspace_id, m.mailbox_id
+                FROM messages m
+                JOIN campaigns c ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+                JOIN mailboxes mb ON mb.workspace_id = m.workspace_id AND mb.id = m.mailbox_id
+                WHERE m.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+                  AND m.purpose = 'CAMPAIGN'
+                  AND m.due_at < :horizon
+                  AND c.status = 'RUNNING' AND c.planning_status = 'READY'
+                  AND m.schedule_generation = c.schedule_generation
+                  AND mb.connection_state = 'CONNECTED' AND mb.policy_state = 'ENABLED'
+                  AND mb.health_state <> 'DEGRADED' AND mb.circuit_state <> 'OPEN'
+                  AND mb.pending_safety_count = 0
+                  AND (m.allocated_at IS NULL OR m.allocated_at < :cutoff
+                       OR m.due_at > m.allocated_at)
+                  {ws_filter}
+                LIMIT :limit
+                """
+            ),
+            params,
+        ).all()
+        return [(UUID(str(w)), UUID(str(m))) for w, m in rows]
+
+    def find_workspaces_with_held_mailboxes(self, *, limit: int = 500) -> list[UUID]:
+        """Workspaces with a mailbox under an active safety hold: where a limit
+        hold may be due to resume (the scheduler cannot read holds itself)."""
+        _safe_set_role(self.session, "app_scheduler")
+        _safe_set_workspace(self.session, None)
+        rows = self.session.execute(
+            text(
+                "SELECT DISTINCT workspace_id FROM mailboxes"
+                " WHERE pending_safety_count > 0 LIMIT :limit"
+            ),
+            {"limit": limit},
+        ).all()
+        return [UUID(str(r[0])) for r in rows]
 
     def find_running_campaigns(
         self, *, after_id: UUID | None, limit: int
@@ -314,6 +421,7 @@ class SchedulerRepository:
         *,
         limit: int = 50,
         authoritative_now: datetime | None = None,
+        settings: Settings | None = None,
     ) -> list[DueMessageCandidate]:
         """Find messages in SCHEDULED or RETRY_SCHEDULED state whose due_at <= now.
 
@@ -331,6 +439,9 @@ class SchedulerRepository:
             "CURRENT_TIMESTAMP" if is_sqlite else "pg_catalog.transaction_timestamp()"
         )
 
+        alloc_sql, alloc_params = allocation_clause(
+            settings, now_expr=now_expr, authoritative_now=authoritative_now
+        )
         query = f"""
             SELECT m.id, m.workspace_id, m.campaign_id, m.mailbox_id, m.due_at,
                    m.purpose, m.schedule_generation, m.status, m.dispatch_generation
@@ -368,11 +479,12 @@ class SchedulerRepository:
                       AND (mb.blocked_until IS NULL OR mb.blocked_until <= {now_expr})
                   )
               )
+              {alloc_sql}
             ORDER BY m.due_at, m.id
             LIMIT :limit
         """
 
-        params: dict[str, Any] = {"limit": limit}
+        params: dict[str, Any] = {"limit": limit, **alloc_params}
         if authoritative_now:
             params["now"] = authoritative_now
 
@@ -412,6 +524,7 @@ class SchedulerRepository:
         message_id: UUID,
         lease_seconds: int = 300,
         authoritative_now: datetime | None = None,
+        settings: Settings | None = None,
     ) -> ClaimResult:
         """Atomically claim one due message under workspace context.
 
@@ -439,6 +552,14 @@ class SchedulerRepository:
         }
         if authoritative_now:
             params["now"] = authoritative_now
+        alloc_sql, alloc_params = allocation_clause(
+            settings,
+            now_expr=now_expr,
+            authoritative_now=authoritative_now,
+            prefix="",
+            workspace_id=workspace_id,
+        )
+        params.update(alloc_params)
 
         # 1. Lock message row with SKIP LOCKED
         msg_query = f"""
@@ -449,6 +570,7 @@ class SchedulerRepository:
             WHERE workspace_id = :ws AND id = :mid
               AND status IN ('SCHEDULED', 'RETRY_SCHEDULED')
               AND due_at <= {now_expr}
+              {alloc_sql}
             {lock_clause}
         """
         msg_row = self.session.execute(text(msg_query), params).mappings().first()
@@ -495,7 +617,7 @@ class SchedulerRepository:
                 )
 
         # Mailbox gate (read-only check under message lock)
-        mb_query = f"""
+        mb_query = """
             SELECT id, blocked_until, connection_state, policy_state, health_state,
                    circuit_state, pending_safety_count
             FROM mailboxes

@@ -57,6 +57,8 @@ class RatePolicySpec:
     min_spacing_seconds: int = 0
     policy_version: int = 1
     window_kind: str = "ROLLING"
+    # CALENDAR_DAY counts from local midnight in this timezone (limiter.py).
+    timezone: str = "UTC"
 
 
 @dataclass(frozen=True)

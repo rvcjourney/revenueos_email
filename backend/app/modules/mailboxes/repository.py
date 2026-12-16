@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.modules.rate_limit.policy_service import insert_default_mailbox_limit
-from app.modules.safety import blocks
+from app.modules.safety import blocks, limits
 from app.modules.suppression.checks import is_address_suppressed
 
 
@@ -895,6 +895,30 @@ class MailboxRepository:
                 mailbox_id=mailbox_id,
                 evidence_key=evidence_key,
                 server_text=server_text,
+            ),
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+        )
+
+    def hold_mailbox_for_limit(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        evidence_key: str,
+        server_text: str | None,
+    ) -> bool:
+        """Same sending-limit hold as the campaign send path; never raises."""
+        _safe_set_role(self.session, "app_worker_send")
+        return blocks.guarded_hold(
+            self.session,
+            lambda: limits.hold_mailbox_for_limit(
+                self.session,
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                evidence_key=evidence_key,
+                server_text=server_text,
+                now=datetime.now(UTC),
             ),
             workspace_id=workspace_id,
             mailbox_id=mailbox_id,

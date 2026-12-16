@@ -10,7 +10,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.modules.safety import blocks
+from app.modules.safety import blocks, limits
 from app.modules.sending.schemas import LoadedSendContext
 
 logger = logging.getLogger(__name__)
@@ -662,6 +662,7 @@ class SendingRepository:
         unit: str,
         quantity: int,
         scopes: list[dict[str, Any]],
+        authorized_at: datetime | None = None,
     ) -> UUID:
         """Insert one capacity_debits row (always -- even with zero scopes,
         for audit consistency: "this attempt consumed N units") plus one
@@ -679,8 +680,10 @@ class SendingRepository:
             text(
                 """
                 INSERT INTO public.capacity_debits (
-                    id, workspace_id, attempt_id, reservation_id, unit, quantity
-                ) VALUES (:id, :ws, :attempt_id, :reservation_id, :unit, :quantity)
+                    id, workspace_id, attempt_id, reservation_id, unit, quantity,
+                    authorized_at
+                ) VALUES (:id, :ws, :attempt_id, :reservation_id, :unit, :quantity,
+                          COALESCE(:authorized_at, pg_catalog.transaction_timestamp()))
                 """
             ),
             {
@@ -690,8 +693,11 @@ class SendingRepository:
                 "reservation_id": reservation_id,
                 "unit": unit,
                 "quantity": quantity,
+                "authorized_at": authorized_at,
             },
         )
+        # Each scope repeats the debit's authorized_at (capacity_debit_scopes_
+        # accounting_identity_fkey); a CALENDAR_DAY scope's bucket must contain it.
         for scope in scopes:
             self.session.execute(
                 text(
@@ -700,12 +706,13 @@ class SendingRepository:
                         id, workspace_id, debit_id,
                         rate_scope_id, tenant_rate_policy_id,
                         unit, quantity, policy_version, policy_snapshot,
-                        window_kind, bucket_start_at, bucket_end_at
+                        window_kind, bucket_start_at, bucket_end_at, authorized_at
                     ) VALUES (
                         :id, :ws, :debit_id,
                         :rate_scope_id, :tenant_rate_policy_id,
                         :unit, :quantity, :policy_version, :policy_snapshot,
-                        :window_kind, :bucket_start_at, :bucket_end_at
+                        :window_kind, :bucket_start_at, :bucket_end_at,
+                        COALESCE(:authorized_at, pg_catalog.transaction_timestamp())
                     )
                     """
                 ),
@@ -722,6 +729,7 @@ class SendingRepository:
                     "window_kind": scope.get("window_kind", "ROLLING"),
                     "bucket_start_at": scope.get("bucket_start_at"),
                     "bucket_end_at": scope.get("bucket_end_at"),
+                    "authorized_at": authorized_at,
                 },
             )
         return debit_id
@@ -922,9 +930,15 @@ class SendingRepository:
                 text(
                     "SELECT count(*) FROM public.message_attempts "
                     "WHERE workspace_id = :ws AND message_id = :mid "
-                    "AND error_category = 'SENDER_BLOCKED'"
+                    "AND error_category = 'SENDER_BLOCKED' "
+                    # A 5.4.5 saved as a block before SENDING_LIMIT existed.
+                    "AND COALESCE(provider_response, '') !~* :limit_text"
                 ),
-                {"ws": str(workspace_id), "mid": str(message_id)},
+                {
+                    "ws": str(workspace_id),
+                    "mid": str(message_id),
+                    "limit_text": limits.LIMIT_TEXT_SQL,
+                },
             ).scalar_one()
         )
 
@@ -946,6 +960,30 @@ class SendingRepository:
                 mailbox_id=mailbox_id,
                 evidence_key=evidence_key,
                 server_text=server_text,
+            ),
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+        )
+
+    def hold_mailbox_for_limit(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        evidence_key: str,
+        server_text: str | None,
+    ) -> bool:
+        _safe_set_role(self.session, "app_worker_send")
+        _safe_set_workspace(self.session, workspace_id)
+        return blocks.guarded_hold(
+            self.session,
+            lambda: limits.hold_mailbox_for_limit(
+                self.session,
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                evidence_key=evidence_key,
+                server_text=server_text,
+                now=datetime.now(UTC),
             ),
             workspace_id=workspace_id,
             mailbox_id=mailbox_id,

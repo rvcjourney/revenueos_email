@@ -47,7 +47,7 @@ GMAIL_69585 = (
         (GMAIL_69585, Rejection.SENDER_BLOCKED),
         (
             "550 5.4.5 Daily user sending limit exceeded. For more information on Gmail sending limits go to",
-            Rejection.SENDER_BLOCKED,
+            Rejection.SENDING_LIMIT,
         ),
         (
             "550 5.7.1 Message rejected by organization policy",

@@ -56,6 +56,36 @@ describe("SafetyHoldsCard", () => {
     expect(screen.getByText(/check the list that bounced/i)).toBeInTheDocument();
   });
 
+  it("says when a sending-limit hold resumes by itself", async () => {
+    listSafetyHolds.mockResolvedValue([
+      {
+        ...BOUNCE_HOLD,
+        kind: "SENDING_LIMIT" as const,
+        reason: "Your email provider's daily sending limit was reached.",
+        resume_at: "2026-12-17T09:00:00Z",
+      },
+    ]);
+    renderCard();
+
+    expect(await screen.findByText("Paused: daily sending limit reached")).toBeInTheDocument();
+    expect(screen.getByTestId("hold-resumes-at")).toHaveTextContent(
+      `Resumes at ${new Date("2026-12-17T09:00:00Z").toLocaleString()}`,
+    );
+    expect(screen.getByText(/a paused campaign stays paused/i)).toBeInTheDocument();
+  });
+
+  it("shows no resume time when a person must release it", async () => {
+    listSafetyHolds.mockResolvedValue([
+      { ...BOUNCE_HOLD, kind: "SENDER_BLOCKED" as const, resume_at: null },
+    ]);
+    renderCard();
+
+    expect(
+      await screen.findByText("Paused: your email provider is refusing this mailbox"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("hold-resumes-at")).not.toBeInTheDocument();
+  });
+
   it("releases a hold for someone who can manage mailboxes", async () => {
     listSafetyHolds.mockResolvedValue([BOUNCE_HOLD]);
     releaseSafetyHold.mockResolvedValue({ ...BOUNCE_HOLD, status: "RESOLVED" });
