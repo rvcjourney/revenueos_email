@@ -472,6 +472,7 @@ export type MailboxTestSendResult = {
   recipient_email: string;
   provider_message_id?: string | null;
   accepted_at?: string | null;
+  error_category?: string | null;
   error_message?: string | null;
 };
 

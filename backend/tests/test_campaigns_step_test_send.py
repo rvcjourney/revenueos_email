@@ -346,7 +346,7 @@ class TestSending:
         )
         result = _send(_service())
         assert result.status == "FAILED"
-        assert "rejected" in (result.error_message or "").lower()
+        assert (result.error_message or "").startswith("Refused:")
 
 
 class TestMailboxConnectivityTestUnchanged:

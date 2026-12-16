@@ -650,3 +650,103 @@ def test_control_characters_never_reach_the_database() -> None:
     assert safe_response_text("550\x00 5.7.1\x07 x") == "550 5.7.1 x"
     reason = blocks.block_reason("a\x00b")
     assert "\x00" not in reason
+
+
+# ---------------------------------------------------------------------------
+# Controlled test sends (mailboxes/service.py): same text and hold as campaigns
+# ---------------------------------------------------------------------------
+
+
+def _controlled_test(exc: Exception | None):
+    """One controlled test send through the real SMTP adapter; the repo is a mock."""
+    from app.core.crypto import encrypt_credentials
+    from app.modules.mailboxes.repository import MailboxRepository
+    from app.modules.mailboxes.service import MailboxService
+    from tests.test_smtp_provider import _credential
+
+    ws, mailbox = uuid.uuid4(), uuid.uuid4()
+    repo = MagicMock(spec=MailboxRepository)
+    repo.get_mailbox.return_value = {
+        "id": mailbox, "original_address": "quickicp@gmail.com", "sender_display_name": None,
+        "connection_state": "CONNECTED", "health_state": "HEALTHY", "policy_state": "ENABLED",
+        "policy_reason": None, "current_connection_generation": 1, "provider": "SMTP",
+    }
+    repo.is_address_suppressed.return_value = False
+    cred = _credential()
+    ciphertext, key_id, nonce = encrypt_credentials(
+        {"password": cred.pop("password")}, ws, mailbox, "SMTP"
+    )
+    repo.get_mailbox_connection.return_value = {
+        "credential_ciphertext": ciphertext, "nonce": nonce, "encryption_key_id": key_id,
+        "expires_at": None, "protected_config": cred,
+    }
+    provider = SmtpProvider()
+    ProviderRegistry.register("SMTP", provider)
+    conn = MagicMock() if exc is None else _Conn(exc)
+    try:
+        with patch.object(provider, "_connect_and_auth", return_value=conn):
+            result = MailboxService(repo=repo).send_controlled_test_email(
+                workspace_id=ws, user_id=uuid.uuid4(), mailbox_id=mailbox,
+                recipient_email="someone@example.com",
+            )
+    finally:
+        ProviderRegistry.reset()
+    return result, repo, ws, mailbox
+
+
+def test_a_blocked_controlled_test_saves_the_text_holds_the_mailbox_and_says_refused() -> None:
+    result, repo, ws, mailbox = _controlled_test(
+        smtplib.SMTPDataError(550, GMAIL_69585.split(" ", 1)[1].encode())
+    )
+    saved = repo.update_message_and_attempt_result.call_args.kwargs
+    assert saved["status"] == "FAILED"
+    assert saved["error_category"] == ErrorCategory.SENDER_BLOCKED
+    assert "answer/69585" in saved["provider_response"]
+    repo.hold_mailbox_for_block.assert_called_once_with(
+        workspace_id=ws, mailbox_id=mailbox, evidence_key=f"test:{result.message_id}",
+        server_text=saved["provider_response"],
+    )
+    assert result.status == "FAILED" and result.error_category == "SENDER_BLOCKED"
+    assert result.error_message.startswith(
+        "Refused: Your email provider is blocking this mailbox"
+    )
+    assert "answer/69585" in result.error_message
+
+
+def test_a_refused_recipient_on_a_controlled_test_saves_the_text_but_never_holds() -> None:
+    result, repo, _, _ = _controlled_test(
+        smtplib.SMTPRecipientsRefused({"someone@example.com": (550, b"5.1.1 Unknown user or alias")})
+    )
+    saved = repo.update_message_and_attempt_result.call_args.kwargs
+    assert saved["provider_response"] == "550 5.1.1 Unknown user or alias"
+    repo.hold_mailbox_for_block.assert_not_called()
+    assert result.error_message == (
+        "Refused: The recipient address does not exist. "
+        "Provider said: 550 5.1.1 Unknown user or alias"
+    )
+
+
+def test_an_accepted_or_unknown_controlled_test_never_holds() -> None:
+    accepted, repo, _, _ = _controlled_test(None)
+    assert accepted.status == "SENT"
+    repo.hold_mailbox_for_block.assert_not_called()
+
+    unknown, repo, _, _ = _controlled_test(smtplib.SMTPServerDisconnected("gone"))
+    assert unknown.status == "UNKNOWN_OUTCOME"
+    assert unknown.error_message.startswith("Outcome unknown:")
+    repo.hold_mailbox_for_block.assert_not_called()
+
+
+def test_a_controlled_test_hold_that_fails_is_logged_and_the_send_still_reports(caplog) -> None:
+    from app.modules.mailboxes.repository import MailboxRepository
+
+    session = MagicMock()
+    session.get_bind.return_value.dialect.name = "sqlite"
+    with patch.object(blocks, "hold_mailbox_for_block", side_effect=_db_error("23503")), \
+            caplog.at_level("ERROR"):
+        held = MailboxRepository(session).hold_mailbox_for_block(
+            workspace_id=uuid.uuid4(), mailbox_id=uuid.uuid4(),
+            evidence_key="test:x", server_text=GMAIL_69585,
+        )
+    assert held is False
+    assert [r.message for r in caplog.records] == ["mailbox_hold_failed"]

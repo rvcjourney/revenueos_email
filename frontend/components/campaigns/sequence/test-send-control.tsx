@@ -167,11 +167,12 @@ export function TestSendControl({
           result.status === "SENT" ? (
             <p role="status" className="flex items-center gap-1.5 text-xs text-emerald-700">
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-              Test email sent to {result.recipient_email}.
+              Accepted by the provider for {result.recipient_email}. It can still bounce later.
             </p>
           ) : result.status === "UNKNOWN_OUTCOME" ? (
             <p role="status" className="text-xs text-amber-700">
-              We couldn&apos;t confirm delivery. Check the inbox before sending again.
+              {result.error_message ??
+                "Outcome unknown: the provider did not confirm the send. Check the inbox before sending again."}
             </p>
           ) : (
             <p role="alert" className="text-xs text-red-600">

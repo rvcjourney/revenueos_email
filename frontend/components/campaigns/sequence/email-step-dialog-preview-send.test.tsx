@@ -316,7 +316,7 @@ describe("send test email", () => {
         expect.any(String),
       ),
     );
-    expect(await screen.findByText(/test email sent to qa@example.com/i)).toBeInTheDocument();
+    expect(await screen.findByText(/accepted by the provider for qa@example.com. it can still bounce later/i)).toBeInTheDocument();
     // Sending a test never saves the step.
     expect(campaignsApi.updateSequenceStep).not.toHaveBeenCalled();
   });
@@ -386,7 +386,7 @@ describe("send test email", () => {
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     expect(await screen.findByText(/provider rejected message: auth/i)).toBeInTheDocument();
-    expect(screen.queryByText(/test email sent/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/accepted by the provider/i)).not.toBeInTheDocument();
   });
 
   it("says when delivery could not be confirmed", async () => {
@@ -402,7 +402,7 @@ describe("send test email", () => {
     await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
-    expect(await screen.findByText(/couldn.t confirm delivery/i)).toBeInTheDocument();
+    expect(await screen.findByText(/outcome unknown/i)).toBeInTheDocument();
   });
 
   it("reuses the idempotency key when a network failure makes the outcome unknown", async () => {
@@ -437,7 +437,7 @@ describe("send test email", () => {
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
     await user.click(screen.getByRole("checkbox"));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
-    await screen.findByText(/test email sent/i);
+    await screen.findByText(/accepted by the provider/i);
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
     await waitFor(() => expect(campaignsApi.sendSequenceStepTestEmail).toHaveBeenCalledTimes(2));
 

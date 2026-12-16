@@ -287,4 +287,47 @@ describe("MailboxDetailClient", () => {
       expect(screen.queryByTestId("reply-sync-status")).not.toBeInTheDocument();
     });
   });
+
+  describe("controlled test email result", () => {
+    async function sendTest(result: Record<string, unknown>) {
+      useWorkspace.mockReturnValue({
+        activeWorkspaceId: "ws-1",
+        activeWorkspace: { role_code: "MANAGER" },
+      });
+      getMailbox.mockResolvedValue(baseMailbox());
+      sendControlledTestEmail.mockResolvedValue({
+        message_id: "m",
+        recipient_email: "qa@example.com",
+        ...result,
+      });
+      const user = userEvent.setup();
+      renderWithClient(<MailboxDetailClient mailboxId="mb-1" />);
+      await user.type(await screen.findByPlaceholderText("test@example.com"), "qa@example.com");
+      await user.click(screen.getByRole("button", { name: /send test email/i }));
+    }
+
+    it("says accepted, and that it can still bounce", async () => {
+      await sendTest({ status: "SENT" });
+      expect(await screen.findByText(/accepted by the provider/i)).toHaveTextContent(
+        /can still bounce/i,
+      );
+    });
+
+    it("shows the refusal reason instead of success", async () => {
+      await sendTest({
+        status: "FAILED",
+        error_category: "SENDER_BLOCKED",
+        error_message:
+          "Refused: Your email provider is blocking this mailbox from sending. Provider said: 550 5.7.1",
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(/refused: your email provider is blocking/i);
+      expect(screen.queryByText(/accepted by the provider/i)).not.toBeInTheDocument();
+    });
+
+    it("says the outcome is unknown", async () => {
+      await sendTest({ status: "UNKNOWN_OUTCOME", error_message: null });
+      expect(await screen.findByText(/outcome unknown/i)).toBeInTheDocument();
+      expect(screen.queryByText(/accepted by the provider/i)).not.toBeInTheDocument();
+    });
+  });
 });

@@ -96,6 +96,7 @@ class MailboxTestSendResult(BaseModel):
     recipient_email: str
     provider_message_id: str | None = None
     accepted_at: datetime | None = None
+    error_category: str | None = None
     error_message: str | None = None
 
 

@@ -717,9 +717,19 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
           </p>
         </div>
 
-        {testSendResult ? (
+        {testSendResult?.status === "FAILED" ? (
+          <Alert variant="error">
+            {testSendResult.error_message ?? "Refused: the provider did not accept the test email."}
+          </Alert>
+        ) : testSendResult?.status === "UNKNOWN_OUTCOME" ? (
+          <Alert variant="warning">
+            {testSendResult.error_message ??
+              "Outcome unknown: the provider did not confirm the send. Check the inbox before sending again."}
+          </Alert>
+        ) : testSendResult ? (
           <Alert variant="success">
-            Test email dispatched successfully!
+            Accepted by the provider for {testSendResult.recipient_email}. It can still
+            bounce later; check the inbox and the message log.
             {testSendResult.provider_message_id ? (
               <>
                 {" "}

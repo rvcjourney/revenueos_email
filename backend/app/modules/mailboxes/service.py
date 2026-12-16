@@ -18,6 +18,7 @@ from app.core.crypto import (
 from app.core.errors import PROVIDER_AUTH_REJECTED_STATUS, AppError
 from app.modules.mailboxes.providers.base import (
     EnvelopeAttachment,
+    ErrorCategory,
     OutboundMessageEnvelope,
     ProviderCapability,
 )
@@ -43,8 +44,28 @@ from app.modules.mailboxes.schemas import (
     SmtpConnectResponse,
     SmtpUpdateRequest,
 )
+from app.modules.safety.rejections import safe_response_text
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# Plain words for a refused test send, keyed by ErrorCategory value.
+_REFUSAL_TEXT = {
+    "SENDER_BLOCKED": (
+        "Your email provider is blocking this mailbox from sending. Sending "
+        "from it is paused until you release the hold."
+    ),
+    "RECIPIENT_POLICY": "The recipient's mail server refused it by policy.",
+    "PERMANENT_RECIPIENT_FAILURE": "The recipient address does not exist.",
+    "POLICY_REJECTION": "The provider refused the message by policy.",
+    "AUTH_FAILURE": "The provider rejected the mailbox login. Reconnect it.",
+    "RATE_LIMIT": "The provider is limiting sends from this mailbox. Try later.",
+}
+
+
+def _refusal_message(category: str | None, server_text: str | None) -> str:
+    head = _REFUSAL_TEXT.get(category or "", "The provider refused the message.")
+    said = (safe_response_text(server_text) or "")[:300]
+    return f"Refused: {head} Provider said: {said}" if said else f"Refused: {head}"
 
 
 class MailboxService:
@@ -1435,12 +1456,16 @@ class MailboxService:
                 evidence_state="UNKNOWN",
                 error_category=send_result.error_category,
                 error_code=send_result.error_code,
+                provider_response=send_result.provider_response,
             )
             return MailboxTestSendResult(
                 message_id=message_id,
                 status="UNKNOWN_OUTCOME",
                 recipient_email=target_email,
-                error_message="Send result is ambiguous due to a provider timeout.",
+                error_message=(
+                    "Outcome unknown: the provider did not confirm the send. "
+                    "Check the recipient's inbox before sending again."
+                ),
             )
         else:
             self.repo.update_message_and_attempt_result(
@@ -1451,11 +1476,21 @@ class MailboxService:
                 evidence_state="REJECTED",
                 error_category=send_result.error_category,
                 error_code=send_result.error_code,
+                provider_response=send_result.provider_response,
             )
-            err_desc = send_result.error_category or "Send failed"
+            if send_result.error_category == ErrorCategory.SENDER_BLOCKED:
+                self.repo.hold_mailbox_for_block(
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    evidence_key=f"test:{message_id}",
+                    server_text=send_result.provider_response,
+                )
             return MailboxTestSendResult(
                 message_id=message_id,
                 status="FAILED",
                 recipient_email=target_email,
-                error_message=f"Provider rejected message: {err_desc}",
+                error_category=send_result.error_category,
+                error_message=_refusal_message(
+                    send_result.error_category, send_result.provider_response
+                ),
             )

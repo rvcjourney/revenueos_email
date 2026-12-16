@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.modules.rate_limit.policy_service import insert_default_mailbox_limit
+from app.modules.safety import blocks
 from app.modules.suppression.checks import is_address_suppressed
 
 
@@ -804,6 +805,7 @@ class MailboxRepository:
         error_category: str | None = None,
         error_code: str | None = None,
         provider_request_id: str | None = None,
+        provider_response: str | None = None,
     ) -> None:
         _safe_set_role(self.session, "app_worker_send")
         now = datetime.now(UTC)
@@ -830,7 +832,8 @@ class MailboxRepository:
                     provider_message_ref = :provider_message_id,
                     provider_thread_ref = :provider_thread_id,
                     error_category = :error_category,
-                    error_code = :error_code
+                    error_code = :error_code,
+                    provider_response = :provider_response
                 WHERE workspace_id = :workspace_id AND id = :attempt_id
                 """
             ),
@@ -838,12 +841,14 @@ class MailboxRepository:
                 "workspace_id": str(workspace_id),
                 "attempt_id": str(attempt_id),
                 "evidence_state": evidence_state,
-                "completed_at": now,
+                # message_attempts_completed_check: an UNKNOWN attempt is not complete.
+                "completed_at": None if evidence_state == "UNKNOWN" else now,
                 "provider_request_id": provider_request_id,
                 "provider_message_id": provider_message_id,
                 "provider_thread_id": provider_thread_id,
                 "error_category": error_category,
                 "error_code": error_code,
+                "provider_response": provider_response,
             },
         )
 
@@ -870,4 +875,27 @@ class MailboxRepository:
                 "provider_message_id": provider_message_id,
                 "error_category": error_category,
             },
+        )
+
+    def hold_mailbox_for_block(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        evidence_key: str,
+        server_text: str | None,
+    ) -> bool:
+        """Same sender-block hold as the campaign send path; never raises."""
+        _safe_set_role(self.session, "app_worker_send")
+        return blocks.guarded_hold(
+            self.session,
+            lambda: blocks.hold_mailbox_for_block(
+                self.session,
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                evidence_key=evidence_key,
+                server_text=server_text,
+            ),
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
         )

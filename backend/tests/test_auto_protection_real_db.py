@@ -478,6 +478,80 @@ class TestSenderBlockHoldsAsTheSendWorker:
         self._dsn_bounces(su, w, ["d@four.in"], "550 5.7.1 Message rejected")
         assert streak() is True and pending(su, w) == 1
 
+    def _sending_test_message(self, su):
+        w = seed_world(su, running=False, members=1, enroll_first=True)
+        message, attempt = w.message1_id, uuid.uuid4()
+        su.execute("SET session_replication_role = replica")
+        su.execute(
+            """UPDATE public.messages SET status='SENDING', due_at=now(), anchor_at=now(),
+               rendered_at=now(), content_subject='Hello', content_body_html='<p>Hi</p>',
+               content_digest=%s, frozen_destination='lead0@target0.test',
+               frozen_sender_address='sender@acme.test' WHERE id=%s""",
+            ["a" * 64, message],
+        )
+        su.execute(
+            """INSERT INTO public.message_attempts (id, workspace_id, message_id, mailbox_id, ordinal,
+               invocation_owner, credential_generation, authorization_deadline, dispatch_generation,
+               started_at)
+               VALUES (%s,%s,%s,%s,1,'api_test_send',1,now()+interval '1 minute',1,
+                       now()-interval '1 minute')""",
+            [attempt, w.ws, message, w.mailbox_id],
+        )
+        su.execute("SET session_replication_role = origin")
+        return w, message, attempt
+
+    def test_a_controlled_test_saves_the_text_and_holds_under_the_api_scope(
+        self, su, session_factory
+    ):
+        """The test-send endpoint runs inside an API transaction (app_api plus the
+        workspace context); its result write and hold switch to app_worker_send,
+        which 0049 granted provider_response and safety_holds INSERT."""
+        from app.db.context import enter_api_scope
+        from app.modules.mailboxes.repository import MailboxRepository
+
+        w, message, attempt = self._sending_test_message(su)
+        reply = "550 5.7.1 Message rejected ... https://support.google.com/mail/answer/69585"
+
+        with session_factory() as session:
+            enter_api_scope(session, user_id=w.owner, workspace_id=w.ws)
+            repo = MailboxRepository(session)
+            repo.update_message_and_attempt_result(
+                workspace_id=w.ws, message_id=message, attempt_id=attempt, status="FAILED",
+                evidence_state="REJECTED", error_category="SENDER_BLOCKED", error_code="550",
+                provider_response=reply,
+            )
+            assert repo.hold_mailbox_for_block(
+                workspace_id=w.ws, mailbox_id=w.mailbox_id, evidence_key=f"test:{message}",
+                server_text=reply,
+            ) is True
+            session.commit()
+
+        assert scalar(
+            su, "SELECT provider_response FROM public.message_attempts WHERE id=%s", [attempt]
+        ) == reply
+        [(identity, status, reason)] = holds(su, w)
+        assert identity == f"auto-block:{w.mailbox_id}:test:{message}" and status == "ACTIVE"
+        assert "answer/69585" in reason
+        assert pending(su, w) == 1
+
+    def test_an_unknown_controlled_test_is_saved_as_not_complete(self, su, session_factory):
+        from app.db.context import enter_api_scope
+        from app.modules.mailboxes.repository import MailboxRepository
+
+        w, message, attempt = self._sending_test_message(su)
+        with session_factory() as session:
+            enter_api_scope(session, user_id=w.owner, workspace_id=w.ws)
+            MailboxRepository(session).update_message_and_attempt_result(
+                workspace_id=w.ws, message_id=message, attempt_id=attempt,
+                status="UNKNOWN_OUTCOME", evidence_state="UNKNOWN",
+                error_category="TEMPORARY_PROVIDER_ERROR", error_code="timeout",
+            )
+            session.commit()
+        assert su.execute(
+            "SELECT evidence_state, completed_at FROM public.message_attempts WHERE id=%s",
+            [attempt],
+        ).fetchone() == ("UNKNOWN", None)
+
     def test_a_2000_character_server_reply_still_places_the_hold_on_both_paths(
         self, su, session_factory
     ):
