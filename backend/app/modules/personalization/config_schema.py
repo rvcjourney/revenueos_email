@@ -35,6 +35,10 @@ Phrase = Annotated[
 Statement = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
 ]
+# A whole approved email (subject line and body), copied for its style only.
+StyleExample = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)
+]
 LinkPolicy = Literal["all", "follow_ups", "none"]
 
 EmailFormat = Literal["TEXT", "HTML"]
@@ -127,6 +131,8 @@ class ProductData(BaseModel):
     # A same-day sample list after a "yes" (spec 13.1); off until the owner says yes.
     sample_list_offer: bool = False
     tone: str = Field(default="", max_length=200)
+    # Approved emails the writer copies the style of, never the content (E2b).
+    style_examples: list[StyleExample] = Field(default_factory=list, max_length=5)
 
     @field_validator("signup_url")
     @classmethod
@@ -140,7 +146,9 @@ class ProductData(BaseModel):
     def _text(cls, value: str) -> str:
         return _clean(value)
 
-    @field_validator("facts", "approved_claims", "forbidden_claims", "deliverables")
+    @field_validator(
+        "facts", "approved_claims", "forbidden_claims", "deliverables", "style_examples"
+    )
     @classmethod
     def _statements(cls, value: list[str]) -> list[str]:
         return [_clean(item) for item in value]

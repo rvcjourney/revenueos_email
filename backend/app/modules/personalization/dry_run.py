@@ -1,13 +1,17 @@
 """Email engine dry run (E1b, E2): writes the same fixture emails offline with
 engine v1 (hp-2 writer, validator, one rewrite, then the judge on email 1 for
-comparison) and engine v2 (playbook, labelled writer, code checks, judge, one
-rewrite, fallback), side by side, with the evidence used, the judge result and
-the real cost of every call in rupees. No database, no sending, no web fetch:
-only the model calls cost money, and each engine stops at --max-rs.
+comparison) and engine v2 (one code-picked fact and angle, short writer, hard and
+soft checks, one rewrite, fallback; the judge only with --judge), side by side,
+with the evidence used and the real cost of every call in rupees. v2 prints every
+draft in full (5 subjects, body, codes) after each email. No database, no
+sending, no web fetch: only the model calls cost money, and each engine stops at
+--max-rs.
 
     cd backend          # in the worker-personalization container: /app/backend
     python -m app.modules.personalization.dry_run --out /tmp/dry_run.json
-    python -m app.modules.personalization.dry_run --engine v2 --writer-model gpt-4o
+    python -m app.modules.personalization.dry_run --engine v2 --limit 5
+    python -m app.modules.personalization.dry_run --check-models \
+        --writer-model gpt-5.4-mini
 
 Needs PERSONALIZATION_OPENAI_API_KEY. A model without a price in
 PERSONALIZATION_PRICES_USD_PER_MTOK is refused, so a cost is never shown wrong.
@@ -224,10 +228,12 @@ def run_v2(
     model: Any,
     engine: EngineV2,
     max_rs: float,
+    echo: Any = None,
 ) -> list[dict[str, Any]]:
     """Engine v2 over the fixtures, through the same service entry point as live
     sending (PersonalizationService.attempt). The batch's own emails feed the
-    similarity check, as in a live chunk."""
+    similarity check, as in a live chunk. Every draft (rejected ones too) is kept
+    in the row and, with `echo` (print), shown in full after each email."""
     research = _PageResearch()
     service = PersonalizationService(
         model=model, research=research, min_facts=1, engine_v2=engine
@@ -239,7 +245,7 @@ def run_v2(
     recent: list[RecentEmail] = []
     spent = 0
     rows: list[dict[str, Any]] = []
-    for p in prospects:
+    for n, p in enumerate(prospects, 1):
         row: dict[str, Any] = {"id": p["id"], "step": p["step"]}
         rows.append(row)
         if spent >= max_rs * MICROS_PER_RUPEE:
@@ -258,10 +264,15 @@ def run_v2(
             campaign_id=campaign,
             recent=tuple(recent),
         )
+        engine.trace = []
         try:
             outcome = service.attempt(inputs)
         except ModelError as exc:
-            row["error"] = f"writer: {exc.code or type(exc).__name__}"
+            row.update(
+                error=f"writer: {exc.code or type(exc).__name__}", drafts=engine.trace
+            )
+            if echo:
+                echo(f"[{n}/{len(prospects)}] {p['id']}: ERROR {row['error']}")
             continue
         tags = dict(outcome.tags or {})
         body_text = html_to_text(outcome.body_html)
@@ -287,18 +298,49 @@ def run_v2(
             angle=outcome.angle,
             tags=tags,
             cost_rs=_rs(outcome.cost_micros),
+            drafts=engine.trace,
         )
         if tags.get("judge") and "total" in tags["judge"]:
             row["judge"] = tags["judge"]
+        if echo:
+            echo(show_row(n, len(prospects), row, spent))
     return rows
+
+
+def show_row(n: int, total: int, row: Mapping[str, Any], spent_micros: int) -> str:
+    """One email in full: progress, every draft (5 subjects, body, codes), result."""
+    tags = row.get("tags") or {}
+    lines = [
+        "=" * 78,
+        f"[{n}/{total}] {row['id']} step {row['step']} | {tags.get('persona')} | "
+        f"{row.get('evidence_level')} | fact {tags.get('fact_type')} | "
+        f"{row.get('path')} | Rs {row.get('cost_rs', 0):.4f} "
+        f"(total Rs {_rs(spent_micros):.4f})",
+    ]
+    if row.get("evidence"):
+        lines.append(f"evidence: {row['evidence']}")
+    for d in row.get("drafts") or []:
+        lines.append(f"--- {d['draft']} | angle {d['angle']} | score {d['score']}")
+        lines += [f"  subject [{s['type']}] {s['text']}" for s in d["subjects"]]
+        lines.append(f"  chosen subject: {d['chosen_subject'] or '-'}")
+        lines += [f"  | {line}" for line in d["body"].split("\n")]
+        lines.append(f"  hard: {'; '.join(d['hard']) or 'none'}")
+        lines.append(f"  soft: {', '.join(d['soft']) or 'none'}")
+    lines.append(f">>> {row.get('kind')}: {row.get('subject')}")
+    if row.get("judge"):
+        lines.append(f"judge (log only): {row['judge']['total']}")
+    return "\n".join(lines)
 
 
 def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     done = [r for r in rows if "cost_rs" in r]
+    written = sum(1 for r in done if r.get("kind") == "GENERATED")
     judged = [r["judge"] for r in rows if "judge" in r]
     total = sum(r["cost_rs"] for r in done)
     return {
         "emails": len(done),
+        "written": written,
+        "fallback": len(done) - written,
         "total_rs": round(total, 6),
         "rs_per_email": round(total / len(done), 6) if done else 0,
         "judged": len(judged),
@@ -322,7 +364,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="both engines (default: PERSONALIZATION_MODEL / _V2_WRITER_MODEL)",
     )
     parser.add_argument("--judge-model", help="default: the v2 judge model setting")
-    parser.add_argument("--playbook-model", help="default: the v2 playbook setting")
+    parser.add_argument(
+        "--playbook-model", help="v2 THIN variants; default: the v2 playbook setting"
+    )
+    parser.add_argument("--limit", type=int, help="only the first N fixtures")
+    parser.add_argument(
+        "--judge", action="store_true", help="v2: run the judge too (logged only)"
+    )
+    parser.add_argument(
+        "--writer-max-tokens",
+        type=int,
+        help="v2 writer output cap (default: the setting)",
+    )
+    parser.add_argument(
+        "--check-models",
+        action="store_true",
+        help="only ask the provider whether the key can use each model (no tokens)",
+    )
     parser.add_argument("--max-rs", type=float, default=5.0)
     parser.add_argument("--pass-mark", type=int, default=PASS_MARK)
     parser.add_argument("--out", type=Path, help="write the full report (JSON) here")
@@ -360,6 +418,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not key:
         print("PERSONALIZATION_OPENAI_API_KEY is not set.")
         return 2
+    if args.check_models:
+        return check_models(
+            key,
+            settings.personalization_openai_base_url,
+            sorted({writer_model, judge_model, playbook_model, v2_writer}),
+        )
 
     def model(name: str) -> OpenAIModel:
         return OpenAIModel(
@@ -371,6 +435,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     product, prospects = load(args.fixtures)
+    prospects = prospects[: args.limit] if args.limit else prospects
     report: dict[str, Any] = {}
     writer, judge = model(writer_model), model(judge_model)
     try:
@@ -394,10 +459,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 judge_model=judge_model,
                 playbook_model=playbook_model,
                 pass_mark=args.pass_mark,
-                writer_max_tokens=settings.personalization_v2_writer_max_output_tokens,
+                writer_max_tokens=args.writer_max_tokens
+                or settings.personalization_v2_writer_max_output_tokens,
+                judge_enabled=args.judge,
+                body_words=(
+                    settings.personalization_v2_body_min_words,
+                    settings.personalization_v2_body_max_words,
+                ),
+                subject_words=(
+                    settings.personalization_v2_subject_min_words,
+                    settings.personalization_v2_subject_max_words,
+                ),
             )
             rows = run_v2(
-                prospects, product, model=writer, engine=engine, max_rs=args.max_rs
+                prospects,
+                product,
+                model=writer,  # each v2 call names its own model
+                engine=engine,
+                max_rs=args.max_rs,
+                echo=lambda line: print(line, flush=True),
             )
             report["v2"] = {
                 "models": {
@@ -413,10 +493,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         judge.close()
     print(side_by_side(report))
     if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
             json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
         )
     return 0
+
+
+def check_models(key: str, base_url: str, names: Sequence[str]) -> int:
+    """GET /models/<id> for each model: whether this key may use it (no tokens)."""
+    import httpx
+
+    ok = True
+    with httpx.Client(
+        base_url=base_url.rstrip("/"),
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=15.0,
+        trust_env=False,
+    ) as client:
+        for name in names:
+            status: int | str
+            try:
+                status = client.get(f"/models/{name}").status_code
+            except httpx.HTTPError as exc:
+                status, ok = type(exc).__name__, False
+            ok = ok and status == 200
+            verdict = "available" if status == 200 else "NOT available"
+            print(f"{name}: {verdict} ({status})")
+    return 0 if ok else 1
 
 
 def _cell(row: Mapping[str, Any] | None) -> str:

@@ -217,14 +217,21 @@ class Settings(BaseSettings):
     personalization_budget_warn_share: float = Field(default=0.8, gt=0, lt=1)
     # Email engine v2 (E2), used only by campaigns whose objective is stamped
     # "engine": "v2" (workspaces.defaults.email_engine.version). Empty model =
-    # PERSONALIZATION_MODEL. The playbook is made once per campaign and persona,
-    # so it is the one call that may use a dearer model.
+    # PERSONALIZATION_MODEL. The playbook model writes the THIN-evidence variants,
+    # once per campaign and persona.
     personalization_v2_writer_model: str = ""
     personalization_v2_judge_model: str = ""
     personalization_v2_playbook_model: str = ""
     personalization_v2_writer_max_output_tokens: int = Field(
-        default=1500, ge=300, le=8000
+        default=450, ge=200, le=8000
     )
+    # Body and subject length (soft: a draft outside them scores lower, never
+    # falls back). The judge only logs, and is off unless this turns it on.
+    personalization_v2_body_min_words: int = Field(default=75, ge=20, le=300)
+    personalization_v2_body_max_words: int = Field(default=120, ge=30, le=400)
+    personalization_v2_subject_min_words: int = Field(default=5, ge=1, le=20)
+    personalization_v2_subject_max_words: int = Field(default=9, ge=2, le=20)
+    personalization_v2_judge_enabled: bool = False
     personalization_v2_pass_mark: int = Field(default=75, ge=0, le=100)
 
     # Phase 10: while false, the email.send Celery task keeps the Phase 9

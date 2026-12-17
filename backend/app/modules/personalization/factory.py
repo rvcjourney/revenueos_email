@@ -103,6 +103,15 @@ def build_service(
             playbook_model=playbook,
             pass_mark=settings.personalization_v2_pass_mark,
             writer_max_tokens=settings.personalization_v2_writer_max_output_tokens,
+            judge_enabled=settings.personalization_v2_judge_enabled,
+            body_words=(
+                settings.personalization_v2_body_min_words,
+                settings.personalization_v2_body_max_words,
+            ),
+            subject_words=(
+                settings.personalization_v2_subject_min_words,
+                settings.personalization_v2_subject_max_words,
+            ),
             playbooks=DbPlaybookStore(db, db.workspace_id),
         ),
     )
