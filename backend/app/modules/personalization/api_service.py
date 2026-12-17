@@ -4,13 +4,14 @@ enforced by the route's capability dependency AND by RLS, never by the UI."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import RowMapping
+from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
@@ -26,9 +27,11 @@ from app.modules.personalization.company_analysis import (
 )
 from app.modules.personalization.config_schema import (
     PersonalizationConfig,
+    ProductData,
     compute_approval_digest,
     parse_config,
 )
+from app.modules.personalization.cost import engine_version
 from app.modules.personalization.ports import DraftingModel
 from app.modules.personalization.reference_templates import ReferenceTemplateService
 from app.modules.personalization.repository import record_api_usage
@@ -133,8 +136,17 @@ class PersonalizationApiService:
     ) -> tuple[str, RowMapping | None, list[RowMapping]]:
         sequence, steps = self._sequence_and_steps(context, campaign_id)
         config = sequence["personalization_config"] if sequence is not None else None
+        v2 = isinstance(config, dict) and config.get("engine") == "v2"
         digest = compute_approval_digest(
-            config=config, steps=steps, model=self.settings.personalization_model
+            config=config,
+            steps=steps,
+            # v2 makes three kinds of call; changing any of their models needs
+            # fresh samples, like the v1 model.
+            model=(
+                "|".join(self.settings.personalization_v2_models)
+                if v2
+                else self.settings.personalization_model
+            ),
         )
         return digest, sequence, steps
 
@@ -363,7 +375,7 @@ class PersonalizationApiService:
         updated = self.campaigns.set_sequence_personalization_config(
             workspace_id=context.workspace_id,
             sequence_id=UUID(str(sequence["id"])),
-            config=payload.config.canonical(),
+            config=self._with_engine(context, payload.config, sequence),
             expected_version=payload.expected_version,
         )
         if updated is None:
@@ -380,6 +392,34 @@ class PersonalizationApiService:
             target_id=campaign_id,
         )
         return self.get_state(context, campaign_id)
+
+    def _with_engine(
+        self,
+        context: WorkspaceContext,
+        config: PersonalizationConfig,
+        sequence: RowMapping,
+    ) -> dict[str, Any]:
+        """The stored form, with the engine stamped by the server (E2): "v2" when
+        the workspace is switched to v2 (defaults.email_engine.version) and the
+        objective has product data, else none (v1). A client cannot choose it. A
+        save without product data (e.g. an edit in this tool's own page) keeps the
+        product data already stored, so it is never lost by accident."""
+        stored = sequence["personalization_config"]
+        product = config.product
+        if product is None and isinstance(stored, dict) and stored.get("product"):
+            product = ProductData.model_validate(stored["product"])
+        defaults = self.session.execute(
+            text("SELECT defaults FROM workspaces WHERE id = :id"),
+            {"id": str(context.workspace_id)},
+        ).scalar()
+        if isinstance(defaults, str):  # SQLite in tests stores JSON as text
+            defaults = json.loads(defaults)
+        v2 = product is not None and engine_version(
+            defaults if isinstance(defaults, dict) else None
+        ) == "v2"
+        return config.model_copy(
+            update={"product": product, "engine": "v2" if v2 else None}
+        ).canonical()
 
     # ------------------------------------------------------------------
     # previews

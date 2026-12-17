@@ -43,6 +43,7 @@ from app.modules.personalization.cost import (
     monthly_budget_rs,
     rupees,
 )
+from app.modules.personalization.engine_v2 import recent_from
 from app.modules.personalization.ports import (
     MalformedOutput,
     ModelError,
@@ -51,6 +52,7 @@ from app.modules.personalization.ports import (
     ModelRefusal,
     ModelTimeout,
     PreviousEmail,
+    RecentEmail,
 )
 from app.modules.personalization.service import (
     AttemptOutcome,
@@ -170,6 +172,9 @@ class GenerationRunner:
         self._rpm = rpm
         self._config = config
         self._clock = clock
+        # Engine v2's similarity check: the workspace's recent emails, loaded once
+        # per chunk, plus each email this chunk writes.
+        self._recent: list[RecentEmail] | None = None
 
     # ------------------------------------------------------------------
 
@@ -177,6 +182,7 @@ class GenerationRunner:
         self, *, workspace_id: UUID, campaign_id: UUID, lease_owner: str
     ) -> ChunkSummary:
         summary = ChunkSummary()
+        self._recent = None
         items = self._claim(workspace_id, campaign_id, lease_owner, summary)
         for item in items:
             try:
@@ -385,6 +391,12 @@ class GenerationRunner:
             previous=item.previous,
             retry_codes=item.retry_codes,
             thread_subject=item.thread_subject,
+            campaign_id=(
+                UUID(str(work["campaign_id"])) if work.get("campaign_id") else None
+            ),
+            # From the budget's warning share on, no optional rewrite (v2).
+            allow_rewrite=item.budget == "OK",
+            recent=self._recent_emails(workspace_id) if config.engine == "v2" else (),
         )
         if item.budget == "OVER":
             # Monthly budget reached: no model call; the approved reference is sent.
@@ -403,6 +415,23 @@ class GenerationRunner:
             self._handle_rejected(workspace_id, item, outcome, inputs, summary)
         else:
             self._finalize(workspace_id, item, outcome, summary)
+            if outcome.kind == "GENERATED" and self._recent is not None:
+                self._recent.insert(
+                    0, recent_from(outcome.subject, html_to_text(outcome.body_html))
+                )
+
+    def _recent_emails(self, workspace_id: UUID) -> tuple[RecentEmail, ...]:
+        if self._recent is None:
+            with self._db.transaction() as repo:
+                rows = repo.recent_emails(workspace_id=workspace_id, limit=50)
+            self._recent = [
+                recent_from(
+                    str(r["content_subject"]),
+                    html_to_text(str(r["content_body_html"] or "")),
+                )
+                for r in rows
+            ]
+        return tuple(self._recent)
 
     @staticmethod
     def _eligible_now(work: Mapping[str, Any]) -> bool:
@@ -699,7 +728,7 @@ class GenerationRunner:
                 outcome=attempt_outcome,
                 failure_codes=codes,
                 model=outcome.model if outcome else None,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=outcome.prompt_version if outcome else PROMPT_VERSION,
                 input_tokens=outcome.input_tokens if outcome else None,
                 output_tokens=outcome.output_tokens if outcome else None,
                 latency_ms=outcome.latency_ms if outcome else None,
@@ -879,7 +908,7 @@ class GenerationRunner:
                 attempt_no=item.attempt_no,
                 outcome="FALLBACK" if fallback else "ACCEPTED",
                 model=outcome.model,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=outcome.prompt_version,
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
                 latency_ms=outcome.latency_ms,
@@ -901,12 +930,13 @@ class GenerationRunner:
                 state="SUCCEEDED",
                 provider=self._service.provider,
                 model=outcome.model or self._service.model_name,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=outcome.prompt_version,
                 context_digest=outcome.context_digest,
                 fallback_used=fallback,
                 facts=facts_payload(outcome.facts_used),
                 angle=outcome.angle,
                 research_status=outcome.research_status,
+                tags=outcome.tags,
             )
         if fallback:
             summary.fallback += 1

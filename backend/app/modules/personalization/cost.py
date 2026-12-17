@@ -17,6 +17,7 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 BudgetLevel = Literal["OK", "WARN", "OVER"]
+EngineVersion = Literal["v1", "v2"]
 MICROS_PER_RUPEE = 1_000_000
 
 
@@ -56,6 +57,39 @@ def monthly_budget_rs(defaults: Mapping[str, Any] | None, default_rs: float) -> 
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         return float(value)
     return default_rs
+
+
+def engine_version(defaults: Mapping[str, Any] | None) -> EngineVersion:
+    """workspaces.defaults.email_engine.version; anything but "v2" is v1."""
+    engine = (defaults or {}).get("email_engine")
+    value = engine.get("version") if isinstance(engine, Mapping) else None
+    return "v2" if value == "v2" else "v1"
+
+
+def validate_email_engine(section: Any) -> dict[str, Any]:
+    """The `email_engine` object before it is saved to workspaces.defaults: only
+    version (v1 | v2) and monthly_budget_rs (a positive number). Raises a 422."""
+    from app.core.errors import AppError
+
+    def bad(message: str) -> AppError:
+        return AppError("validation_error", message, status_code=422)
+
+    if not isinstance(section, dict):
+        raise bad("email_engine must be an object")
+    unknown = sorted(set(section) - {"version", "monthly_budget_rs"})
+    if unknown:
+        raise bad(f"Unknown email_engine field(s): {', '.join(unknown)}")
+    clean: dict[str, Any] = {}
+    if "version" in section:
+        if section["version"] not in ("v1", "v2"):
+            raise bad("email_engine.version must be v1 or v2")
+        clean["version"] = section["version"]
+    if "monthly_budget_rs" in section:
+        value = section["monthly_budget_rs"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise bad("email_engine.monthly_budget_rs must be a positive number")
+        clean["monthly_budget_rs"] = value
+    return clean
 
 
 def budget_level(spent_micros: int, budget_rs: float, warn_share: float) -> BudgetLevel:

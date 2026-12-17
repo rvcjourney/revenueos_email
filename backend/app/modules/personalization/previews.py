@@ -26,7 +26,8 @@ from app.modules.personalization.cost import (
     budget_level,
     monthly_budget_rs,
 )
-from app.modules.personalization.ports import ModelError, PreviousEmail
+from app.modules.personalization.engine_v2 import recent_from
+from app.modules.personalization.ports import ModelError, PreviousEmail, RecentEmail
 from app.modules.personalization.service import (
     AttemptOutcome,
     GenerationInputs,
@@ -110,6 +111,19 @@ class PreviewRunner:
                 self._finish_failed(workspace_id, row, ["objective_invalid"], summary)
             return summary
 
+        # Engine v2's similarity check: the workspace's recent emails; the
+        # samples of this batch are added as they are written.
+        recent: list[RecentEmail] = []
+        if objective.engine == "v2":
+            with self._db.transaction() as repo:
+                rows = repo.recent_emails(workspace_id=workspace_id, limit=50)
+            recent = [
+                recent_from(
+                    str(r["content_subject"]),
+                    html_to_text(str(r["content_body_html"] or "")),
+                )
+                for r in rows
+            ]
         chain: dict[str, PreviousEmail] = {}
         chain_pos: dict[str, int] = {}
         failed_members: set[str] = set()
@@ -133,11 +147,22 @@ class PreviewRunner:
                     ),
                 )
             outcome = self._generate(
-                workspace_id, row, objective, previous, summary, budget
+                workspace_id,
+                row,
+                objective,
+                previous,
+                summary,
+                budget,
+                campaign_id=campaign_id,
+                recent=tuple(recent),
             )
             if outcome is None:
                 failed_members.add(member)
                 continue
+            if outcome.kind == "GENERATED" and objective.engine == "v2":
+                recent.insert(
+                    0, recent_from(outcome.subject, html_to_text(outcome.body_html))
+                )
             chain[member] = PreviousEmail(
                 subject=outcome.subject,
                 body_text=html_to_text(outcome.body_html)[:_PREVIOUS_BODY_CHARS],
@@ -159,6 +184,9 @@ class PreviewRunner:
         previous: PreviousEmail | None,
         summary: PreviewSummary,
         budget: BudgetLevel = "OK",
+        *,
+        campaign_id: UUID | None = None,
+        recent: tuple[RecentEmail, ...] = (),
     ) -> AttemptOutcome | None:
         retry_codes: tuple[str, ...] = ()
         last_codes: list[str] = []
@@ -196,6 +224,9 @@ class PreviewRunner:
                     if row.get("email_same_thread") and previous is not None
                     else None
                 ),
+                campaign_id=campaign_id,
+                allow_rewrite=budget == "OK",
+                recent=recent,
             )
             if budget == "OVER":
                 # Monthly budget reached: no model call; the sample is the reference.
@@ -251,6 +282,7 @@ class PreviewRunner:
                 failure_codes=None,
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
+                tags=outcome.tags,
             )
             repo.add_tokens(
                 workspace_id=workspace_id,

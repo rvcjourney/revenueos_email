@@ -114,6 +114,9 @@ class CachedWebsiteResearch:
     def _outcome(status: str, text_value: str | None, url: str) -> ResearchOutcome:
         if status == "OK" and text_value:
             return ResearchOutcome(
-                status="OK", snippets=snippets_from_text(text_value), source_url=url
+                status="OK",
+                snippets=snippets_from_text(text_value),
+                source_url=url,
+                text=text_value,
             )
         return ResearchOutcome(status=status, source_url=url)

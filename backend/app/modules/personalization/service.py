@@ -25,8 +25,10 @@ from app.modules.personalization.cost import cost_micros
 from app.modules.personalization.ports import (
     Fact,
     GenerationRequest,
+    ModelPermanentError,
     PersonalizationModel,
     PreviousEmail,
+    RecentEmail,
     ResearchOutcome,
 )
 from app.modules.personalization.text_utils import (
@@ -37,6 +39,7 @@ from app.modules.personalization.text_utils import (
 )
 from app.modules.personalization.validator import ValidationContext, validate_generation
 from app.modules.personalization.version import (
+    ENGINE_V2_PROMPT_VERSION,
     GENERATED_RENDERER_VERSION,
     PROMPT_VERSION,
     STANDARD_RENDERER_VERSION,
@@ -70,6 +73,12 @@ class GenerationInputs:
     # A follow-up sent in the same thread (ADR-0021): its finished "Re: ..."
     # subject, which replaces whatever the model or the reference has.
     thread_subject: str | None = None
+    # Engine v2 only (E2). The campaign (one playbook per campaign and persona);
+    # whether a failed draft may be rewritten (off from the budget's warning
+    # share); emails already written in the workspace and this batch.
+    campaign_id: UUID | None = None
+    allow_rewrite: bool = True
+    recent: tuple[RecentEmail, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,10 @@ class AttemptOutcome:
     output_digest: str | None = None
     research_excerpt: str = ""
     research_url: str | None = None
+    prompt_version: str = PROMPT_VERSION
+    # Engine v2's log of this email (angle, subject strategy, CTA type, evidence
+    # level, judge scores, cost, why it fell back), stored on the generation.
+    tags: Mapping[str, Any] | None = None
 
 
 class PersonalizationService:
@@ -103,10 +116,13 @@ class PersonalizationService:
         model: PersonalizationModel,
         research: ResearchLookup,
         min_facts: int,
+        engine_v2: Any = None,
     ) -> None:
         self._model = model
         self._research = research
         self._min_facts = min_facts
+        # engine_v2.EngineV2, for campaigns whose objective says "engine": "v2".
+        self._v2 = engine_v2
 
     @property
     def model_name(self) -> str:
@@ -131,7 +147,15 @@ class PersonalizationService:
 
     def attempt(self, inputs: GenerationInputs) -> AttemptOutcome:
         """Raises a `ModelError` subclass for provider failures; the caller maps
-        those to retry policy. Validation problems are a normal REJECTED result."""
+        those to retry policy. Validation problems are a normal REJECTED result.
+        A v2 campaign goes to engine v2, which never returns REJECTED: its one
+        rewrite happens inside, then it falls back to the reference email."""
+        if inputs.objective.engine == "v2":
+            if self._v2 is None:
+                raise ModelPermanentError(
+                    "engine v2 is not configured", code="engine_v2_unavailable"
+                )
+            return self._v2.attempt(inputs, self)
         rendered_subject, rendered_body = render_template_content(
             subject=inputs.reference_subject,
             body_html=inputs.reference_body_html,
@@ -258,6 +282,7 @@ class PersonalizationService:
         latency_ms: int = 0,
         cost_micros: int = 0,
         output_digest: str | None = None,
+        tags: Mapping[str, Any] | None = None,
     ) -> AttemptOutcome:
         """The reference email with ordinary variable substitution, as a FALLBACK
         outcome. One construction for both callers (AGENTS.md: reuse authoritative
@@ -283,6 +308,12 @@ class PersonalizationService:
             output_digest=output_digest,
             research_excerpt=research_excerpt,
             research_url=research_url,
+            prompt_version=(
+                ENGINE_V2_PROMPT_VERSION
+                if inputs.objective.engine == "v2"
+                else PROMPT_VERSION
+            ),
+            tags=tags,
         )
 
     def reference_fallback(

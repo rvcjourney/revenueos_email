@@ -1,12 +1,13 @@
-"""Email engine dry run (E1b): writes the fixture emails offline from saved pages,
-with the live writer (hp-2), validator, one rewrite, the judge (email 1 only) and
+"""Email engine dry run (E1b, E2): writes the same fixture emails offline with
+engine v1 (hp-2 writer, validator, one rewrite, then the judge on email 1 for
+comparison) and engine v2 (playbook, labelled writer, code checks, judge, one
+rewrite, fallback), side by side, with the evidence used, the judge result and
 the real cost of every call in rupees. No database, no sending, no web fetch:
-only the model calls cost money, and the run stops at --max-rs.
+only the model calls cost money, and each engine stops at --max-rs.
 
-    cd backend
-    python -m app.modules.personalization.dry_run --out dry_run.json
-    python -m app.modules.personalization.dry_run --writer-model gpt-4o \
-        --out dry_run_4o.json
+    cd backend          # in the worker-personalization container: /app/backend
+    python -m app.modules.personalization.dry_run --out /tmp/dry_run.json
+    python -m app.modules.personalization.dry_run --engine v2 --writer-model gpt-4o
 
 Needs PERSONALIZATION_OPENAI_API_KEY. A model without a price in
 PERSONALIZATION_PRICES_USD_PER_MTOK is refused, so a cost is never shown wrong.
@@ -28,9 +29,15 @@ from typing import Any
 from app.modules.personalization.config_schema import PersonalizationConfig
 from app.modules.personalization.context_builder import build_context
 from app.modules.personalization.cost import MICROS_PER_RUPEE
-from app.modules.personalization.evidence import build_pack
+from app.modules.personalization.engine_v2 import EngineV2, recent_from
+from app.modules.personalization.evidence import build_pack, extract_blocks
 from app.modules.personalization.judge import PASS_MARK, judge_email
-from app.modules.personalization.ports import ModelError, PreviousEmail, ResearchOutcome
+from app.modules.personalization.ports import (
+    ModelError,
+    PreviousEmail,
+    RecentEmail,
+    ResearchOutcome,
+)
 from app.modules.personalization.service import (
     AttemptOutcome,
     GenerationInputs,
@@ -176,6 +183,116 @@ def run(
     return rows
 
 
+class _PageResearch:
+    """v2 reads research like the live cache gives it: one text block per line."""
+
+    outcome = ResearchOutcome(status="NONE")
+
+    def research(self, *, workspace_id: Any, company_website: Any) -> ResearchOutcome:
+        return self.outcome
+
+
+def _research_of(pages: Sequence[Sequence[str]]) -> ResearchOutcome:
+    if not pages:
+        return ResearchOutcome(status="NONE")
+    lines = [b for _, html in pages for b in extract_blocks(html)[0]]
+    return ResearchOutcome(
+        status="OK" if lines else "EMPTY",
+        source_url=pages[0][0],
+        text="\n".join(lines),
+    )
+
+
+def _previous(p: Mapping[str, Any]) -> PreviousEmail | None:
+    prev = p.get("previous")
+    if not prev:
+        return None
+    return PreviousEmail(
+        subject=prev["subject"],
+        body_text=prev["body_text"],
+        angle=prev.get("angle"),
+        fact_ids_used=(),
+        facts_used=(),
+        days_since_sent=int(prev["days_since_sent"]),
+    )
+
+
+def run_v2(
+    prospects: Sequence[Mapping[str, Any]],
+    product: Mapping[str, Any],
+    *,
+    model: Any,
+    engine: EngineV2,
+    max_rs: float,
+) -> list[dict[str, Any]]:
+    """Engine v2 over the fixtures, through the same service entry point as live
+    sending (PersonalizationService.attempt). The batch's own emails feed the
+    similarity check, as in a live chunk."""
+    research = _PageResearch()
+    service = PersonalizationService(
+        model=model, research=research, min_facts=1, engine_v2=engine
+    )
+    config = PersonalizationConfig.model_validate(
+        {**product["objective"], "engine": "v2"}
+    )
+    campaign = uuid.UUID("00000000-0000-4000-8000-0000000000e2")
+    recent: list[RecentEmail] = []
+    spent = 0
+    rows: list[dict[str, Any]] = []
+    for p in prospects:
+        row: dict[str, Any] = {"id": p["id"], "step": p["step"]}
+        rows.append(row)
+        if spent >= max_rs * MICROS_PER_RUPEE:
+            row["skipped"] = f"--max-rs {max_rs} reached"
+            continue
+        research.outcome = _research_of(p["pages"])
+        inputs = GenerationInputs(
+            workspace_id=WORKSPACE,
+            frozen_variables=dict(p["person"]),
+            objective=config,
+            reference_subject=product["reference_subject"],
+            reference_body_html=product["reference_body_html"],
+            reference_preheader=None,
+            step_position=int(p["step"]),
+            previous=_previous(p),
+            campaign_id=campaign,
+            recent=tuple(recent),
+        )
+        try:
+            outcome = service.attempt(inputs)
+        except ModelError as exc:
+            row["error"] = f"writer: {exc.code or type(exc).__name__}"
+            continue
+        tags = dict(outcome.tags or {})
+        body_text = html_to_text(outcome.body_html)
+        if outcome.kind == "GENERATED":
+            recent.insert(0, recent_from(outcome.subject, body_text))
+            row["path"] = (
+                "written after 1 rewrite" if tags.get("rewrites") else "written"
+            )
+        else:
+            row["path"] = "segment email: " + ",".join(
+                tags.get("fallback_reason") or []
+            )
+        spent += outcome.cost_micros
+        row.update(
+            evidence_level=tags.get("evidence_level"),
+            site_match=tags.get("site_match"),
+            evidence=outcome.research_excerpt,
+            kind=outcome.kind,
+            subject=outcome.subject,
+            body_text=body_text,
+            words=len(body_text.split()),
+            facts_used=[f"{f.id}: {f.text}" for f in outcome.facts_used],
+            angle=outcome.angle,
+            tags=tags,
+            cost_rs=_rs(outcome.cost_micros),
+        )
+        if tags.get("judge") and "total" in tags["judge"]:
+            row["judge"] = tags["judge"]
+    return rows
+
+
 def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     done = [r for r in rows if "cost_rs" in r]
     judged = [r["judge"] for r in rows if "judge" in r]
@@ -199,8 +316,13 @@ def _priced(model: str, prices: Mapping[str, Any]) -> bool:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--fixtures", type=Path, default=FIXTURES)
-    parser.add_argument("--writer-model", help="default: PERSONALIZATION_MODEL")
-    parser.add_argument("--judge-model", default="gpt-4o-mini")
+    parser.add_argument("--engine", choices=("v1", "v2", "both"), default="both")
+    parser.add_argument(
+        "--writer-model",
+        help="both engines (default: PERSONALIZATION_MODEL / _V2_WRITER_MODEL)",
+    )
+    parser.add_argument("--judge-model", help="default: the v2 judge model setting")
+    parser.add_argument("--playbook-model", help="default: the v2 playbook setting")
     parser.add_argument("--max-rs", type=float, default=5.0)
     parser.add_argument("--pass-mark", type=int, default=PASS_MARK)
     parser.add_argument("--out", type=Path, help="write the full report (JSON) here")
@@ -222,9 +344,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     settings = get_settings()
     key = settings.personalization_openai_api_key.get_secret_value()
-    writer_model = args.writer_model or settings.personalization_model or "gpt-4o-mini"
+    base = settings.personalization_model or "gpt-4o-mini"
+    v2_writer, v2_judge, v2_playbook = (
+        m or base for m in settings.personalization_v2_models
+    )
+    writer_model = args.writer_model or base
+    judge_model = args.judge_model or v2_judge
+    playbook_model = args.playbook_model or v2_playbook
+    v2_writer = args.writer_model or v2_writer
     prices = settings.personalization_prices_usd_per_mtok
-    for name in (writer_model, args.judge_model):
+    for name in {writer_model, judge_model, playbook_model, v2_writer}:
         if not _priced(name, prices):
             print(f"No price for '{name}' in PERSONALIZATION_PRICES_USD_PER_MTOK.")
             return 2
@@ -242,35 +371,88 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     product, prospects = load(args.fixtures)
-    writer, judge = model(writer_model), model(args.judge_model)
+    report: dict[str, Any] = {}
+    writer, judge = model(writer_model), model(judge_model)
     try:
-        rows = run(
-            prospects,
-            product,
-            writer=writer,
-            judge=judge,
-            max_rs=args.max_rs,
-            pass_mark=args.pass_mark,
-        )
+        if args.engine in ("v1", "both"):
+            rows = run(
+                prospects,
+                product,
+                writer=writer,
+                judge=judge,
+                max_rs=args.max_rs,
+                pass_mark=args.pass_mark,
+            )
+            report["v1"] = {
+                "models": {"writer": writer_model, "judge": judge_model},
+                "summary": summary(rows),
+                "rows": rows,
+            }
+        if args.engine in ("v2", "both"):
+            engine = EngineV2(
+                writer_model=v2_writer,
+                judge_model=judge_model,
+                playbook_model=playbook_model,
+                pass_mark=args.pass_mark,
+                writer_max_tokens=settings.personalization_v2_writer_max_output_tokens,
+            )
+            rows = run_v2(
+                prospects, product, model=writer, engine=engine, max_rs=args.max_rs
+            )
+            report["v2"] = {
+                "models": {
+                    "writer": v2_writer,
+                    "judge": judge_model,
+                    "playbook": playbook_model,
+                },
+                "summary": summary(rows),
+                "rows": rows,
+            }
     finally:
         writer.close()
         judge.close()
-    for r in rows:
-        j = r.get("judge")
-        verdict = f"judge {j['total']} {'PASS' if j['passed'] else 'FAIL'}" if j else ""
-        print(
-            f"{r['id']:<26} {r.get('evidence_level', ''):<5} "
-            f"{r.get('path', r.get('skipped', r.get('error', ''))):<38} "
-            f"{verdict:<15} Rs {r.get('cost_rs', 0):.4f}"
-        )
-    totals = summary(rows)
-    print(json.dumps({"writer": writer_model, "judge": args.judge_model, **totals}))
+    print(side_by_side(report))
     if args.out:
         args.out.write_text(
-            json.dumps({"summary": totals, "rows": rows}, ensure_ascii=False, indent=1),
-            encoding="utf-8",
+            json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
         )
     return 0
+
+
+def _cell(row: Mapping[str, Any] | None) -> str:
+    if row is None:
+        return ""
+    j = row.get("judge")
+    verdict = f" judge {j['total']} {'PASS' if j['passed'] else 'FAIL'}" if j else ""
+    path = str(row.get("path", row.get("skipped", row.get("error", ""))))[:34]
+    return f"{path}{verdict} Rs {row.get('cost_rs', 0):.4f}"
+
+
+def side_by_side(report: Mapping[str, Any]) -> str:
+    """One line per fixture: evidence level, then each engine's path, judge and
+    cost; then each engine's totals."""
+    engines = [e for e in ("v1", "v2") if e in report]
+    by = {e: {r["id"]: r for r in report[e]["rows"]} for e in engines}
+    ids = [r["id"] for r in report[engines[0]]["rows"]] if engines else []
+    lines = [f"{'fixture':<24} {'lvl':<5} " + " | ".join(f"{e:<58}" for e in engines)]
+    for i in ids:
+        level = next(
+            (
+                by[e][i].get("evidence_level")
+                for e in engines
+                if by[e][i].get("evidence_level")
+            ),
+            "",
+        )
+        lines.append(
+            f"{i:<24} {level or '':<5} "
+            + " | ".join(f"{_cell(by[e].get(i)):<58}" for e in engines)
+        )
+    for e in engines:
+        lines.append(
+            json.dumps({"engine": e, **report[e]["models"], **report[e]["summary"]})
+        )
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

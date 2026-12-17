@@ -787,7 +787,11 @@ class PersonalizationRepository:
         facts: Sequence[Mapping[str, str]] | None,
         angle: str | None,
         research_status: str | None,
+        tags: Mapping[str, Any] | None = None,
     ) -> None:
+        # tags (engine v2, migration 0052) are written only when there are some,
+        # so v1 keeps working before 0052 is applied.
+        tags_sql = ", tags = CAST(:tags AS jsonb)" if tags else ""
         self.session.execute(
             text(
                 """
@@ -796,7 +800,9 @@ class PersonalizationRepository:
                     provider = :provider, model = :model, prompt_version = :prompt_version,
                     context_digest = :context_digest, fallback_used = :fallback_used,
                     personalization_facts = CAST(:facts AS jsonb), angle = :angle,
-                    research_status = :research_status,
+                    research_status = :research_status"""
+                + tags_sql
+                + """,
                     completed_at = pg_catalog.transaction_timestamp(),
                     updated_at = pg_catalog.transaction_timestamp()
                 WHERE workspace_id = :workspace_id AND id = :generation_id
@@ -815,6 +821,7 @@ class PersonalizationRepository:
                 "facts": json.dumps(list(facts)) if facts is not None else None,
                 "angle": angle[:240] if angle else None,
                 "research_status": research_status,
+                "tags": json.dumps(dict(tags)) if tags else None,
             },
         )
 
@@ -1004,7 +1011,9 @@ class PersonalizationRepository:
         failure_codes: Sequence[str] | None,
         input_tokens: int | None,
         output_tokens: int | None,
+        tags: Mapping[str, Any] | None = None,
     ) -> None:
+        tags_sql = "tags = CAST(:tags AS jsonb)," if tags else ""
         self.session.execute(
             text(
                 """
@@ -1013,7 +1022,9 @@ class PersonalizationRepository:
                     facts = CAST(:facts AS jsonb),
                     research_summary = CAST(:research_summary AS jsonb),
                     fallback_used = :fallback_used, failure_codes = :failure_codes,
-                    input_tokens = :input_tokens, output_tokens = :output_tokens,
+                    input_tokens = :input_tokens, output_tokens = :output_tokens,"""
+                + tags_sql
+                + """
                     completed_at = pg_catalog.transaction_timestamp()
                 WHERE workspace_id = :workspace_id AND id = :preview_id
                   AND state = 'PENDING'
@@ -1035,7 +1046,31 @@ class PersonalizationRepository:
                 "failure_codes": _codes(failure_codes),
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "tags": json.dumps(dict(tags)) if tags else None,
             },
+        )
+
+    def recent_emails(
+        self, *, workspace_id: UUID, limit: int = 50
+    ) -> list[RowMapping]:
+        """The workspace's latest model-written campaign emails (subject, body),
+        for engine v2's similarity check."""
+        return list(
+            self.session.execute(
+                text(
+                    """
+                    SELECT content_subject, content_body_html
+                    FROM messages
+                    WHERE workspace_id = :workspace_id AND purpose = 'CAMPAIGN'
+                      AND renderer_version = 2 AND content_subject IS NOT NULL
+                    ORDER BY created_at DESC
+                    LIMIT :limit
+                    """
+                ),
+                {"workspace_id": str(workspace_id), "limit": limit},
+            )
+            .mappings()
+            .all()
         )
 
 

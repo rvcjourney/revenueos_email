@@ -1,5 +1,5 @@
 {
-  "_note": "Synthetic dry-run product data (E1b). Product facts live in data, never in code. Sample-list offer is OFF (never_say) and link_policy is 'all' until Naitik decides.",
+  "_note": "Synthetic dry-run product data. Product facts live in data, never in code. v1 reads objective + reference_*; v2 also reads objective.product (the same shape the Brain copies from revenueos_projects.email_product). Sample-list offer is OFF and link_policy is 'all' until Naitik decides.",
   "link_policy": "all",
   "objective": {
     "objective": "Start a conversation with B2B sales leaders about finding new customers faster",
@@ -9,7 +9,42 @@
     "problem_solved": "Finding new companies to sell to, and who decides there, takes hours of manual work every week",
     "tone": "Plain, short sentences, simple Indian business English",
     "must_mention": [],
-    "never_say": ["guaranteed", "sample list"]
+    "never_say": [
+      "guaranteed",
+      "sample list"
+    ],
+    "product": {
+      "name": "QuickICP",
+      "facts": [
+        "Finds companies and decision-makers from a plain-English description of the buyer",
+        "Gives verified emails and direct phone numbers",
+        "LinkedIn lookup, enrichment, lists and CSV export",
+        "Free sign-up with 50 credits, no credit card, cancel any time",
+        "Launch plan: Rs 3,000 per month for 1,000 credits; Starter: Rs 6,000 per month for 3,000 credits; Growth: Rs 20,000 per month for 12,000 credits; plus 18% GST"
+      ],
+      "approved_claims": [
+        "You describe the buyer in plain words and get matching companies and the people to contact",
+        "Emails are verified and phone numbers are direct",
+        "You can start free with 50 credits, no credit card needed"
+      ],
+      "forbidden_claims": [
+        "Customer counts, including \"1000+ businesses\"",
+        "Customer names",
+        "Testimonials",
+        "Accuracy percentages",
+        "Data sources",
+        "Named competitors"
+      ],
+      "offer": "Free sign-up with 50 credits to try it on your own target market",
+      "deliverables": [
+        "A link to sign up free with 50 credits",
+        "Answers to questions by email"
+      ],
+      "signup_url": "https://signup.example.com/quickicp",
+      "link_policy": "all",
+      "sample_list_offer": false,
+      "tone": "Plain, short sentences, simple Indian business English"
+    }
   },
   "approved_claims": [
     "You describe the buyer in plain words and get matching companies",

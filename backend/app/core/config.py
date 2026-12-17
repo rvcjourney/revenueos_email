@@ -215,6 +215,17 @@ class Settings(BaseSettings):
     # approved reference email is sent instead. Sending never stops.
     personalization_monthly_budget_rs: float = Field(default=100.0, gt=0, le=10_000_000)
     personalization_budget_warn_share: float = Field(default=0.8, gt=0, lt=1)
+    # Email engine v2 (E2), used only by campaigns whose objective is stamped
+    # "engine": "v2" (workspaces.defaults.email_engine.version). Empty model =
+    # PERSONALIZATION_MODEL. The playbook is made once per campaign and persona,
+    # so it is the one call that may use a dearer model.
+    personalization_v2_writer_model: str = ""
+    personalization_v2_judge_model: str = ""
+    personalization_v2_playbook_model: str = ""
+    personalization_v2_writer_max_output_tokens: int = Field(
+        default=1500, ge=300, le=8000
+    )
+    personalization_v2_pass_mark: int = Field(default=75, ge=0, le=100)
 
     # Phase 10: while false, the email.send Celery task keeps the Phase 9
     # placeholder behavior (validates the payload, never calls a provider).
@@ -449,6 +460,16 @@ class Settings(BaseSettings):
                 "PERSONALIZATION_ENABLED requires PERSONALIZATION_OPENAI_API_KEY "
                 "in the personalization worker environment"
             )
+
+    @property
+    def personalization_v2_models(self) -> tuple[str, str, str]:
+        """(writer, judge, playbook) model ids of engine v2; empty = the default."""
+        base = self.personalization_model.strip()
+        return (
+            self.personalization_v2_writer_model.strip() or base,
+            self.personalization_v2_judge_model.strip() or base,
+            self.personalization_v2_playbook_model.strip() or base,
+        )
 
     @property
     def personalization_drafting_ready(self) -> bool:

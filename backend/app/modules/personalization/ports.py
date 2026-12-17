@@ -36,6 +36,16 @@ class PreviousEmail:
 
 
 @dataclass(frozen=True)
+class RecentEmail:
+    """An email already written in this workspace (or this batch), for engine
+    v2's similarity check (E2): its subject, opening sentence and body text."""
+
+    subject: str
+    opening: str
+    body: str
+
+
+@dataclass(frozen=True)
 class GenerationRequest:
     """Everything the model is given. Contains lead data, so it must never be
     logged or placed in a task payload."""
@@ -273,3 +283,5 @@ class ResearchOutcome:
     status: str
     snippets: tuple[str, ...] = field(default_factory=tuple)
     source_url: str | None = None
+    # Every cached line (home + about page), for engine v2's evidence pack.
+    text: str = ""

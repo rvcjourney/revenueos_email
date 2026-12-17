@@ -7,8 +7,7 @@ zero-width character cannot hide "ignore ..."), every fact is capped at 240
 characters, and only the best few reach the writer. A site that does not look like
 the person's company gives no facts. Nothing product-specific lives here.
 
-Not wired into live generation yet: the dry-run harness uses it (E1b); E2 puts it
-behind the per-workspace v2 switch.
+Used by engine v2 (E2, per-workspace switch) and the dry-run harness.
 """
 
 from __future__ import annotations
@@ -248,16 +247,40 @@ def build_pack(
     company: str, pages: Sequence[tuple[str, str]], fetched_at: str
 ) -> EvidencePack:
     """The best few facts of a company's pages, rated RICH / BASIC / THIN."""
-    dropped = {"injection": 0, "not_useful": 0, "duplicate": 0}
     if not pages:
-        return EvidencePack("THIN", "UNKNOWN", (), dropped)
+        return pack_from_lines(company, "", [], fetched_at)
     lines: list[tuple[str, str]] = []
     for url, html in pages:
         blocks, _ = extract_blocks(html)
         lines.extend((url, block) for block in blocks)
+    return pack_from_lines(company, pages[0][0], lines, fetched_at)
+
+
+def pack_from_research(company: str, research: object, fetched_at: str) -> EvidencePack:
+    """The pack from live cached research (ResearchOutcome: home + about page
+    text, one block per line). Shortcut: the extra hinted pages fetch_pages reads
+    are not fetched live; add them to WebsiteResearchSource if packs stay thin."""
+    text = getattr(research, "text", "") or ""
+    url = getattr(research, "source_url", None) or ""
+    if getattr(research, "status", "") != "OK" or not text or not url:
+        return pack_from_lines(company, "", [], fetched_at)
+    lines = [(url, line) for line in text.split("\n") if line.strip()]
+    return pack_from_lines(company, url, lines, fetched_at)
+
+
+def pack_from_lines(
+    company: str,
+    site_url: str,
+    lines: Sequence[tuple[str, str]],
+    fetched_at: str,
+) -> EvidencePack:
+    """(source url, text block) lines of a site -> the best few facts."""
+    dropped = {"injection": 0, "not_useful": 0, "duplicate": 0}
+    if not site_url:
+        return EvidencePack("THIN", "UNKNOWN", (), dropped)
     # The site's title / description / first line name the firm it belongs to.
     head = " ".join(b for _, b in lines[:3])
-    match = site_match(company, pages[0][0], head)
+    match = site_match(company, site_url, head)
     if match == "MISMATCH":
         return EvidencePack("THIN", match, (), dropped)
 

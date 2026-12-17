@@ -24,13 +24,18 @@ from app.modules.personalization.brand_kit import (
     clean_display_text,
     clean_url,
 )
-from app.modules.personalization.version import PROMPT_VERSION
+from app.modules.personalization.version import prompt_version_for
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 Phrase = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
 ]
+
+Statement = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+]
+LinkPolicy = Literal["all", "follow_ups", "none"]
 
 EmailFormat = Literal["TEXT", "HTML"]
 CompanySource = Literal["WEBSITE", "MANUAL"]
@@ -102,6 +107,45 @@ class CompanyProfile(BaseModel):
         return [clean_display_text(item) for item in value]
 
 
+class ProductData(BaseModel):
+    """What the sender's product is and may say (E2, engine v2 only): approved once
+    per project on the platform and copied into each campaign's objective by the
+    Brain. Never in code; never in the v1 prompt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    facts: list[Statement] = Field(default_factory=list, max_length=12)
+    approved_claims: list[Statement] = Field(default_factory=list, max_length=12)
+    forbidden_claims: list[Statement] = Field(default_factory=list, max_length=12)
+    offer: str = Field(default="", max_length=500)
+    # What we can really send after a "yes"; the only offers an email may make.
+    deliverables: list[Statement] = Field(default_factory=list, max_length=8)
+    signup_url: str | None = Field(default=None, max_length=MAX_URL_CHARS)
+    # Where the sign-up link may appear: every email, follow-ups only, or never.
+    link_policy: LinkPolicy = "none"
+    # A same-day sample list after a "yes" (spec 13.1); off until the owner says yes.
+    sample_list_offer: bool = False
+    tone: str = Field(default="", max_length=200)
+
+    @field_validator("signup_url")
+    @classmethod
+    def _signup_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return clean_url(value)
+
+    @field_validator("name", "offer", "tone")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        return _clean(value)
+
+    @field_validator("facts", "approved_claims", "forbidden_claims", "deliverables")
+    @classmethod
+    def _statements(cls, value: list[str]) -> list[str]:
+        return [_clean(item) for item in value]
+
+
 class PersonalizationConfig(BaseModel):
     """What the user is trying to achieve (ADR-0011), plus the optional company
     profile, email format and brand kit that AI drafting uses (ADR-0016/0017)."""
@@ -122,6 +166,12 @@ class PersonalizationConfig(BaseModel):
     # A reviewer's notes on earlier samples (ADR-0025). Part of the stored
     # config, so the approval digest covers it and every lead's email uses it.
     feedback: str | None = Field(default=None, max_length=4000)
+    # Engine v2 (E2). Both are omitted for a v1 campaign, so its stored form and
+    # approval digest are byte-identical to before. `engine` is stamped by the
+    # server from workspaces.defaults.email_engine.version (put_config), never
+    # trusted from a client, and frozen with the campaign once it runs.
+    product: ProductData | None = None
+    engine: Literal["v2"] | None = None
 
     @field_validator("objective", "offer", "cta", "target", "problem_solved", "tone")
     @classmethod
@@ -196,7 +246,9 @@ def compute_approval_digest(
 ) -> str:
     """Server-computed identity of everything a sample approval vouches for:
     the objective, every email step's reference content, the prompt version and
-    the model. Any edit changes it, so an approval is stale without any write."""
+    the model. Any edit changes it, so an approval is stale without any write.
+    A v2 objective carries "engine" and "product", and its own prompt version,
+    so switching a campaign to v2 needs fresh sample approval."""
     email_steps = [
         {
             "position": step["position"],
@@ -213,7 +265,7 @@ def compute_approval_digest(
         {
             "config": dict(config) if config else None,
             "steps": email_steps,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": prompt_version_for(dict(config) if config else None),
             "model": model,
         },
         sort_keys=True,

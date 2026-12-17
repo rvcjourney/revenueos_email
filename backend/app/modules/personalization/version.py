@@ -9,6 +9,16 @@ from __future__ import annotations
 # Bump when the prompt, output schema or validation policy changes in a way that
 # should invalidate earlier sample approvals and be recorded on each generation.
 PROMPT_VERSION = "hp-2"
+# The v2 engine (E2: playbook, labelled writer, code checks, judge). A campaign
+# runs it only when its stored objective says `"engine": "v2"`, so the version
+# is part of that campaign's approval digest and v1 approvals stay as they are.
+ENGINE_V2_PROMPT_VERSION = "e2-1"
+
+
+def prompt_version_for(config: object) -> str:
+    """The prompt version a stored objective (canonical dict) generates with."""
+    engine = config.get("engine") if isinstance(config, dict) else None
+    return ENGINE_V2_PROMPT_VERSION if engine == "v2" else PROMPT_VERSION
 
 # messages.renderer_version for content written by the model. Standard
 # mail-merge content (and the thin-context reference fallback) stays 1.

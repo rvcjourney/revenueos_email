@@ -109,13 +109,15 @@ class OpenAIModel:
         schema: dict[str, Any],
         max_tokens: int,
         workspace_ref: str,
+        model: str | None = None,
     ) -> _Completion:
         """One chat-completion call with a strict JSON schema. Shared by every
         model call so transport settings, error mapping and secret hygiene exist
         once. Raises the port's ModelError taxonomy; never puts prompts, outputs
-        or the key into an exception."""
+        or the key into an exception. `model` overrides this adapter's model for
+        one call (engine v2's writer, judge and playbook models are settings)."""
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": messages,
             "response_format": {"type": "json_schema", "json_schema": schema},
             "max_completion_tokens": max_tokens,
@@ -152,7 +154,7 @@ class OpenAIModel:
         usage = body.get("usage") or {}
         return _Completion(
             content=message.get("content"),
-            model=str(body.get("model") or self.model)[:128],
+            model=str(body.get("model") or model or self.model)[:128],
             input_tokens=int(usage.get("prompt_tokens") or 0),
             output_tokens=int(usage.get("completion_tokens") or 0),
             latency_ms=latency_ms,

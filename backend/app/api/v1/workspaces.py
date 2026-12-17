@@ -15,6 +15,7 @@ from app.api.deps import (
 from app.core.auth import AuthenticatedPrincipal
 from app.core.errors import AppError
 from app.core.permissions import require_permission
+from app.modules.personalization.cost import validate_email_engine
 from app.modules.unsubscribe.compliance import validate_compliance_section
 from app.schemas.workspace import (
     MembershipOut,
@@ -159,6 +160,8 @@ def update_workspace(
         defaults = dict(payload.defaults)
         if "compliance" in defaults:
             defaults["compliance"] = validate_compliance_section(defaults["compliance"])
+        if "email_engine" in defaults:
+            defaults["email_engine"] = validate_email_engine(defaults["email_engine"])
         set_clauses.append("defaults = CAST(:defaults AS jsonb)")
         params["defaults"] = json.dumps(defaults)
 

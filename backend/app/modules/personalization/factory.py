@@ -14,8 +14,10 @@ import httpx
 
 from app.core.config import Settings
 from app.modules.personalization.budget import RedisRpmLimiter, RpmLimiter
+from app.modules.personalization.engine_v2 import EngineV2
 from app.modules.personalization.jit import GenerationRunner, RunnerConfig
 from app.modules.personalization.openai_model import OpenAIModel
+from app.modules.personalization.playbook import DbPlaybookStore
 from app.modules.personalization.ports import (
     DraftingModel,
     PersonalizationModel,
@@ -89,10 +91,20 @@ def build_service(
         fetch_cap=settings.personalization_daily_fetch_cap,
         enabled=settings.personalization_website_research_enabled,
     )
+    writer, judge, playbook = settings.personalization_v2_models
     return PersonalizationService(
         model=model or build_model(settings),
         research=research,
         min_facts=settings.personalization_min_facts,
+        # Used only by campaigns whose objective is stamped "engine": "v2".
+        engine_v2=EngineV2(
+            writer_model=writer,
+            judge_model=judge,
+            playbook_model=playbook,
+            pass_mark=settings.personalization_v2_pass_mark,
+            writer_max_tokens=settings.personalization_v2_writer_max_output_tokens,
+            playbooks=DbPlaybookStore(db, db.workspace_id),
+        ),
     )
 
 

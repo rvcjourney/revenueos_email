@@ -122,13 +122,13 @@ def compute_sequence_content_digest(
         # Only present for hyper-personalized sequences, so every existing
         # (standard) sequence digest is byte-identical to before. The objective
         # and prompt version are frozen with the reference templates (ADR-0011).
-        from app.modules.personalization.version import PROMPT_VERSION
+        from app.modules.personalization.version import prompt_version_for
 
         payload = json.dumps(
             {
                 "steps": canonical,
                 "personalization": dict(personalization_config),
-                "prompt_version": PROMPT_VERSION,
+                "prompt_version": prompt_version_for(dict(personalization_config)),
             },
             sort_keys=True,
             separators=(",", ":"),

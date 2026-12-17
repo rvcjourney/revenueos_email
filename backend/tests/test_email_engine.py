@@ -201,7 +201,7 @@ class FakeJudge:
         self.contents = list(contents)
         self.messages: list = []
 
-    def _complete(self, *, messages, schema, max_tokens, workspace_ref):
+    def _complete(self, *, messages, schema, max_tokens, workspace_ref, model=None):
         self.messages.append(messages)
         assert schema["strict"] is True
         return _Completion(self.contents.pop(0) if self.contents else _judge_json())
