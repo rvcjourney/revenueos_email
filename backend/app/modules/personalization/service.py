@@ -79,8 +79,6 @@ class GenerationInputs:
     campaign_id: UUID | None = None
     allow_rewrite: bool = True
     recent: tuple[RecentEmail, ...] = ()
-    # The assigned mailbox's display name: v2's default sign-off (E2d).
-    sender_name: str = ""
 
 
 @dataclass(frozen=True)

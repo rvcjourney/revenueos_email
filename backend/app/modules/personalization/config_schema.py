@@ -165,7 +165,7 @@ class ProductData(BaseModel):
     # least used recently in the workspace is sent (E2d).
     thin_emails: list[ThinEmail] = Field(default_factory=list, max_length=12)
     # Added by code after the link line of every v2 email (written, thin,
-    # follow-up, fallback); empty = "Regards,\n<sender display name>". Line breaks
+    # follow-up, fallback); empty = "Regards,\n<product name>". Line breaks
     # allowed; plain text only.
     sign_off: str = Field(default="", max_length=200)
 

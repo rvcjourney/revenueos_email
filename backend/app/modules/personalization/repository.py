@@ -561,7 +561,6 @@ class PersonalizationRepository:
                            ss.position AS step_position,
                            ss.version AS step_version,
                            parent.content_subject AS parent_subject,
-                           mb.sender_display_name AS sender_name,
                            seq.personalization_config,
                            sv.timezone, sv.weekday_set,
                            sv.window_start_local, sv.window_end_local
@@ -582,9 +581,6 @@ class PersonalizationRepository:
                     LEFT JOIN messages parent
                       ON parent.workspace_id = m.workspace_id
                      AND parent.id = m.reply_to_message_id
-                    -- The assigned mailbox's name: engine v2's default sign-off.
-                    LEFT JOIN mailboxes mb
-                      ON mb.workspace_id = m.workspace_id AND mb.id = m.mailbox_id
                     WHERE g.workspace_id = :workspace_id AND g.id = :generation_id
                     """
                 ),

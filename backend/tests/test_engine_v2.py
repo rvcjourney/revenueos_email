@@ -835,7 +835,6 @@ def test_the_runner_sends_a_v2_email_and_stores_its_tags() -> None:
     store = FakeStore(clock)
     store.config = _config().canonical()
     store.enrollment["frozen_variables"] = PERSON
-    store.message["sender_name"] = "Naitik Shah"  # the assigned mailbox's name
     model = ScriptedModel()
     recent_calls = []
 
@@ -873,8 +872,8 @@ def test_the_runner_sends_a_v2_email_and_stores_its_tags() -> None:
     assert store.tokens["cost"] == g["tags"]["cost_micros"]
     assert len(recent_calls) == 1
     assert _prospect_of(model)["avoid_subjects"] == ["Old subject here"]
-    # E2e: no sign_off in the product data -> "Regards," + the mailbox's name.
-    assert store.message["body"].endswith("<p>Regards,<br>Naitik Shah</p>")
+    # No sign_off in the product data -> "Regards," + the product name.
+    assert store.message["body"].endswith("<p>Regards,<br>QuickICP</p>")
 
 
 # -- the dry run ----------------------------------------------------------------
@@ -1501,28 +1500,30 @@ def test_e1_sign_off_is_plain_text_up_to_200_characters() -> None:
             ProductData.model_validate({**product, "sign_off": bad})
 
 
-def test_e2_empty_sign_off_is_regards_and_the_sender_name() -> None:
-    outcome = _service(ScriptedModel()).attempt(_inputs(sender_name="Naitik Shah"))
-    assert _text_of(outcome).endswith(f"{LINK_LINE}\n\nRegards,\nNaitik Shah")
-    no_name = _service(ScriptedModel()).attempt(_inputs())
-    assert _text_of(no_name).endswith(SIGN_OFF)  # never without a sign-off
+def test_e2_sign_off_is_the_configured_text_else_regards_and_the_product() -> None:
+    outcome = _service(ScriptedModel()).attempt(_inputs())
+    assert _text_of(outcome).endswith(f"{LINK_LINE}\n\n{SIGN_OFF}")  # product name
+    own = _service(ScriptedModel()).attempt(
+        _inputs(objective=_config(sign_off="Thanks,\nPriya at QuickICP"))
+    )
+    assert _text_of(own).endswith(f"{LINK_LINE}\n\nThanks,\nPriya at QuickICP")
 
 
 def test_e3_the_reference_fallback_gets_one_sign_off_never_two() -> None:
     bad = ScriptedModel(email_v2=[_bad, _bad])
-    plain = _service(bad).attempt(_inputs(sender_name="Naitik Shah"))
+    plain = _service(bad).attempt(_inputs())
     assert plain.kind == "FALLBACK"
     assert _text_of(plain).endswith(
         "Is list building taking selling time in your "
-        "team too?\n\nRegards,\nNaitik Shah"
+        "team too?\n\nRegards,\nQuickICP"
     )
     signed_ref = PRODUCT["reference_body_html"] + "<p>Warm regards,<br>Naitik</p>"
     again = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
-        _inputs(reference_body_html=signed_ref, sender_name="Naitik Shah")
+        _inputs(reference_body_html=signed_ref)
     )
     text = _text_of(again)
     assert again.kind == "FALLBACK" and text.endswith("Warm regards,\nNaitik")
-    assert "Regards,\nNaitik Shah" not in text
+    assert "Regards,\nQuickICP" not in text
     # Also the budget and attempts-exhausted paths of the runner (one function).
     service = _service(ScriptedModel())
     assert _text_of(service.reference_fallback(_inputs())).endswith(SIGN_OFF)

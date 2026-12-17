@@ -34,6 +34,7 @@ from app.modules.personalization.repository import (
     PersonalizationRepository,
 )
 from app.modules.personalization.service import PersonalizationService
+from app.modules.personalization.text_utils import html_to_text
 from tests.support.real_pg import throwaway_database
 from tests.support.real_seed import CONFIG, FROZEN, World, seed_world
 from tests.test_engine_v2 import OBJECTIVE, PERSON, ScriptedModel, SiteResearch, _engine
@@ -42,6 +43,7 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 
 V2_CONFIG = {**OBJECTIVE, "engine": "v2"}
 THIN_SITE = "https://thin.example.in"
+MAILBOX_NAME = "Naitik Shah"  # the mailbox's sender name: never a sign-off
 BROKEN_SITE = "https://broken.example.in"
 
 
@@ -97,17 +99,36 @@ def _service(model: Any) -> PersonalizationService:
     )
 
 
-def _seed_batch(su, engine: str, websites: list[str]) -> tuple[World, uuid.UUID, list]:
+def _v2_config(sign_off: str | None) -> dict:
+    product = {k: v for k, v in V2_CONFIG["product"].items() if k != "sign_off"}
+    if sign_off is not None:
+        product["sign_off"] = sign_off
+    return {**V2_CONFIG, "product": product}
+
+
+def _seed_batch(
+    su,
+    engine: str,
+    websites: list[str],
+    *,
+    config: dict | None = None,
+    recent: bool = True,
+) -> tuple[World, uuid.UUID, list]:
     """A DRAFT campaign with 3 email steps, one person per website, a PENDING
-    sample per person and step, and (v2) a recent workspace email."""
+    sample per person and step, a named mailbox and (v2, `recent`) an earlier
+    workspace email."""
     v2 = engine == "v2"
     w = seed_world(
         su,
         running=False,
         enroll_first=False,
         members=len(websites),
-        config=V2_CONFIG if v2 else CONFIG,
+        config=config or (V2_CONFIG if v2 else CONFIG),
         frozen=PERSON if v2 else FROZEN,
+    )
+    su.execute(
+        "UPDATE mailboxes SET sender_display_name = %s WHERE id = %s",
+        [MAILBOX_NAME, w.mailbox_id],
     )
     su.execute("SET session_replication_role = replica")
     step3 = uuid.uuid4()
@@ -136,7 +157,7 @@ def _seed_batch(su, engine: str, websites: list[str]) -> tuple[World, uuid.UUID,
             " || jsonb_build_object('company_website', %s::text) WHERE id = %s",
             [site, member],
         )
-    if v2:
+    if v2 and recent:
         su.execute(
             """INSERT INTO messages (id, workspace_id, purpose, campaign_id, enrollment_id,
                    sequence_id, step_id, mailbox_id, address_id, status, rendered_at,
@@ -215,14 +236,15 @@ def test_three_people_three_steps_every_sample_is_written(
         assert thin["thin"] == "approved" and thin["angle"] == "thin-persona", thin
 
 
-def test_send_path_v2_writes_and_saves_the_message_without_sending(
-    session_factory, su
-) -> None:
-    w = seed_world(su, config=V2_CONFIG, frozen=PERSON)  # RUNNING, message PLANNED
+def _run_send(session_factory, su, *, config: dict, website: str):
+    """generate_chunk for one PLANNED first email of a RUNNING v2 campaign whose
+    mailbox has a sender name. Returns (summary, generation row, message row)."""
+    frozen = {**PERSON, "company_website": website}
+    w = seed_world(su, config=config, frozen=frozen)  # RUNNING, message PLANNED
     now = datetime.now(UTC)
     su.execute(
-        "UPDATE mailboxes SET sender_display_name = 'Naitik Shah' WHERE id = %s",
-        [w.mailbox_id],
+        "UPDATE mailboxes SET sender_display_name = %s WHERE id = %s",
+        [MAILBOX_NAME, w.mailbox_id],
     )
     su.execute(
         "UPDATE messages SET due_at = %s, anchor_at = %s WHERE id = %s",
@@ -244,10 +266,9 @@ def test_send_path_v2_writes_and_saves_the_message_without_sending(
             now - timedelta(minutes=1),
         ],
     )
-    model = ScriptedModel()
     runner = GenerationRunner(
         db=GenerationDb(session_factory, w.ws),
-        service=_service(model),
+        service=_service(ScriptedModel()),
         rpm=AllowAllLimiter(),
         config=RunnerConfig(
             lease_seconds=300,
@@ -256,26 +277,78 @@ def test_send_path_v2_writes_and_saves_the_message_without_sending(
             daily_generation_cap=100,
         ),
     )
-
     summary = runner.run_chunk(
         workspace_id=w.ws, campaign_id=w.campaign_id, lease_owner="t"
     )
-
-    assert summary.generated == 1 and summary.failed == 0, summary
-    state, tags = su.execute(
+    generation = su.execute(
         "SELECT state, tags FROM message_generations WHERE id = %s", [gid]
     ).fetchone()
-    status, subject, body, accepted = su.execute(
+    message = su.execute(
         "SELECT status, content_subject, content_body_html, accepted_at"
         " FROM messages WHERE id = %s",
         [w.message1_id],
     ).fetchone()
+    return summary, generation, message
+
+
+def test_send_path_v2_writes_and_saves_the_message_without_sending(
+    session_factory, su
+) -> None:
+    summary, (state, tags), (status, subject, body, accepted) = _run_send(
+        session_factory, su, config=V2_CONFIG, website="https://a.example.in"
+    )
+
+    assert summary.generated == 1 and summary.failed == 0, summary
     assert state == "SUCCEEDED" and tags["angle"], (state, tags)
-    assert subject and body and "Naitik Shah" in body  # sign-off: mailbox name
-    assert (
-        status == "SCHEDULED" and accepted is None
-    )  # written, handed to the sender, not sent
-    assert model.v2_calls  # the (fake) writer was called
+    assert subject and body
+    assert status == "SCHEDULED" and accepted is None  # handed over, not sent
+
+
+@pytest.mark.parametrize(
+    ("sign_off", "expected"),
+    [
+        ("Regards,\nQuickICP", "Regards,\nQuickICP"),  # the live config's text
+        ("Thanks,\nPriya at QuickICP", "Thanks,\nPriya at QuickICP"),  # from config
+        (None, "Regards,\nQuickICP"),  # missing: "Regards," + the product name
+    ],
+)
+@pytest.mark.parametrize("website", ["https://a.example.in", THIN_SITE])
+def test_sample_and_real_email_end_with_the_same_sign_off(
+    session_factory, su, sign_off, expected, website
+) -> None:
+    config = _v2_config(sign_off)
+    w, batch, _ = _seed_batch(su, "v2", [website], config=config)
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    sample = _previews(su, batch)[(w.member_ids[0], 1)]
+    summary, (_, tags), (_, _, sent_body, _) = _run_send(
+        session_factory, su, config=config, website=website
+    )
+
+    assert sample[0] == "OK" and summary.generated == 1, (sample, summary)
+    thin = website == THIN_SITE
+    assert (sample[4].get("thin") == "approved") is thin
+    assert (tags.get("thin") == "approved") is thin
+    for body in (sample[2], sent_body):
+        text = html_to_text(body).rstrip()
+        assert text.endswith(expected), text[-120:]
+        assert MAILBOX_NAME not in text and "Naitik" not in body
+
+
+def test_v2_with_no_earlier_emails_completes_every_sample(session_factory, su) -> None:
+    w, batch, _ = _seed_batch(
+        su,
+        "v2",
+        ["https://a.example.in", THIN_SITE, "https://c.example.in"],
+        recent=False,
+    )
+    assert not su.execute(
+        "SELECT 1 FROM messages WHERE workspace_id = %s", [w.ws]
+    ).fetchone()
+
+    summary = _run_batch(session_factory, w, batch, ScriptedModel())
+
+    states = [v[0] for v in _previews(su, batch).values()]
+    assert states == ["OK"] * 9 and summary.ok == 9, (states, summary)
 
 
 def test_one_person_with_bad_data_fails_alone(session_factory, su, caplog) -> None:

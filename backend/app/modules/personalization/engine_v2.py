@@ -597,13 +597,13 @@ def strip_sign_off(paragraphs: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def sign_off_text(product: Any, sender_name: str) -> str:
-    """The project's sign_off, else "Regards," and the sender's display name (or
-    the product name when the mailbox has none): never empty."""
+def sign_off_text(product: Any) -> str:
+    """The project's sign_off, else "Regards," and the product name: never empty.
+    Product data only (never the mailbox), so a sample and the real email match."""
     own = (getattr(product, "sign_off", "") or "").strip()
     if own:
         return own
-    name = sender_name.strip() or (getattr(product, "name", "") or "").strip()
+    name = (getattr(product, "name", "") or "").strip()
     return f"Regards,\n{name}" if name else "Regards,"
 
 
@@ -634,7 +634,7 @@ def v2_reference(
     subject, body, _ = service.render_reference(
         replace(inputs, thread_subject=thread_subject_of(inputs))
     )
-    sign_off = sign_off_text(inputs.objective.product, inputs.sender_name)
+    sign_off = sign_off_text(inputs.objective.product)
     if not has_sign_off(html_to_text(body), sign_off):
         block = assemble_body_html((sign_off,), frozenset())
         # shortcut: a branded HTML reference gets it before </body>, outside its
@@ -1359,7 +1359,7 @@ class EngineV2:
             else []
         )
         # Code adds the sign-off last; the writer never writes one.
-        sign_off = sign_off_text(product, inputs.sender_name)
+        sign_off = sign_off_text(product)
         paragraphs = (greeting(first_name), *draft.paragraphs, *link_line, sign_off)
         body_text = "\n".join(paragraphs)
         output_digest = hashlib.sha256(
