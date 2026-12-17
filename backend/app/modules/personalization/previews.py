@@ -18,6 +18,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.core.middleware import is_transient_database_failure
 from app.modules.campaigns.message_rendering import reply_subject
 from app.modules.personalization.budget import RpmLimiter
 from app.modules.personalization.config_schema import parse_config
@@ -116,13 +117,13 @@ class PreviewRunner:
         recent: list[RecentEmail] = []
         if objective.engine == "v2":
             with self._db.transaction() as repo:
-                rows = repo.recent_emails(workspace_id=workspace_id, limit=50)
+                recent_rows = repo.recent_emails(workspace_id=workspace_id, limit=50)
             recent = [
                 recent_from(
                     str(r["content_subject"]),
                     html_to_text(str(r["content_body_html"] or "")),
                 )
-                for r in rows
+                for r in recent_rows
             ]
         chain: dict[str, PreviousEmail] = {}
         chain_pos: dict[str, int] = {}
@@ -146,16 +147,28 @@ class PreviewRunner:
                         waits, chain_pos[member], int(row["step_position"])
                     ),
                 )
-            outcome = self._generate(
-                workspace_id,
-                row,
-                objective,
-                previous,
-                summary,
-                budget,
-                campaign_id=campaign_id,
-                recent=tuple(recent),
-            )
+            try:
+                outcome = self._generate(
+                    workspace_id,
+                    row,
+                    objective,
+                    previous,
+                    summary,
+                    budget,
+                    campaign_id=campaign_id,
+                    recent=tuple(recent),
+                )
+            except Exception as exc:
+                if is_transient_database_failure(exc):
+                    raise  # the worker retries the batch; only PENDING rows rerun
+                # A bug or bad data for this one person: its transaction already
+                # rolled back (GenerationDb.transaction); the others go on.
+                logger.exception(
+                    "Unexpected error generating a sample",
+                    extra={"preview_id": str(row["id"])},
+                )
+                self._finish_failed(workspace_id, row, ["internal_error"], summary)
+                outcome = None
             if outcome is None:
                 failed_members.add(member)
                 continue

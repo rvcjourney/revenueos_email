@@ -61,6 +61,7 @@ const DESCRIPTIONS: Record<string, string> = {
   wrong_step_count: "The AI didn't write the number of emails that was asked for.",
   // Previews
   previous_step_failed: "An earlier email for this lead failed, so this one was skipped.",
+  internal_error: "Something went wrong on our side while writing this sample. Generate new samples.",
   preview_budget_exhausted: "The daily limit for sample generation was reached.",
   rate_limited: "The AI service is rate limiting requests. Try again shortly.",
   campaign_not_draft: "Samples can only be generated while the campaign is a draft.",
