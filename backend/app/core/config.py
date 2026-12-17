@@ -217,11 +217,10 @@ class Settings(BaseSettings):
     personalization_budget_warn_share: float = Field(default=0.8, gt=0, lt=1)
     # Email engine v2 (E2), used only by campaigns whose objective is stamped
     # "engine": "v2" (workspaces.defaults.email_engine.version). Empty model =
-    # PERSONALIZATION_MODEL. The playbook model writes the THIN-evidence variants,
-    # once per campaign and persona.
+    # PERSONALIZATION_MODEL. THIN evidence sends the project's approved
+    # thin_emails (E2c), so no model writes for it.
     personalization_v2_writer_model: str = ""
     personalization_v2_judge_model: str = ""
-    personalization_v2_playbook_model: str = ""
     personalization_v2_writer_max_output_tokens: int = Field(
         default=450, ge=200, le=8000
     )
@@ -469,13 +468,12 @@ class Settings(BaseSettings):
             )
 
     @property
-    def personalization_v2_models(self) -> tuple[str, str, str]:
-        """(writer, judge, playbook) model ids of engine v2; empty = the default."""
+    def personalization_v2_models(self) -> tuple[str, str]:
+        """(writer, judge) model ids of engine v2; empty = the default."""
         base = self.personalization_model.strip()
         return (
             self.personalization_v2_writer_model.strip() or base,
             self.personalization_v2_judge_model.strip() or base,
-            self.personalization_v2_playbook_model.strip() or base,
         )
 
     @property

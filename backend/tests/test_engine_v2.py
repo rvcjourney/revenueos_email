@@ -1,7 +1,9 @@
-"""E2/E2b: email engine v2 -- one code-picked fact and angle, a short writer call,
-hard and soft code checks, one rewrite on hard problems only, cached THIN
-variants, the judge as a log-only option, tags, the per-workspace switch and the
-dry run. Offline: a scripted fake model, no network, no database."""
+"""E2/E2b/E2c: email engine v2 -- a code-picked lead fact, angle and buyer fact, a
+short writer call (their_buyers first), hard and soft code checks, one rewrite
+on hard problems only, a timeout retried once, a code-added link line, approved
+THIN emails by persona (no AI), the judge as a log-only option, tags, the
+per-workspace switch and the dry run. Offline: a scripted fake model, no
+network, no database."""
 
 from __future__ import annotations
 
@@ -21,18 +23,25 @@ from app.modules.personalization.config_schema import (
 from app.modules.personalization.cost import engine_version, validate_email_engine
 from app.modules.personalization.engine_v2 import (
     ANGLES,
+    SUBJECT_TYPES,
+    WRITER_SCHEMA,
+    WRITER_SYSTEM_PROMPT,
     CheckContext,
     Draft,
     EngineV2,
     check_draft,
     hard_problems,
+    parse_draft,
+    pick_buyer_fact,
     pick_fact,
     recent_from,
+    tidy,
 )
 from app.modules.personalization.evidence import EvidenceFact
 from app.modules.personalization.fake_model import FakeModel
-from app.modules.personalization.playbook import MemoryPlaybookStore, persona_of
+from app.modules.personalization.playbook import persona_of
 from app.modules.personalization.ports import (
+    ModelRateLimited,
     ModelTimeout,
     PreviousEmail,
     ResearchOutcome,
@@ -51,6 +60,8 @@ from app.modules.personalization.version import (
 PRODUCT, PROSPECTS = dry_run.load(dry_run.FIXTURES)
 OBJECTIVE = PRODUCT["objective"]
 EXAMPLES = OBJECTIVE["product"]["style_examples"]
+THIN_EMAILS = OBJECTIVE["product"]["thin_emails"]
+LINK_LINE = "Try it free, no card needed: https://signup.example.com/quickicp"
 WS = uuid.UUID("00000000-0000-4000-8000-0000000000aa")
 CAMPAIGN = uuid.UUID("00000000-0000-4000-8000-0000000000bb")
 SITE = "https://shaktiforgings.in/"
@@ -118,64 +129,40 @@ def _lead(prospect: dict, label: str, default: str) -> str:
     )
 
 
+def _buyers(prospect: dict) -> str:
+    """Who buys from them, from the buyer fact (else the lead fact): its last two
+    words, like a writer naming "tractor makers"."""
+    fact = prospect.get("BUYER_FACT") or prospect["THE_FACT"]
+    return " ".join(w.strip(".,") for w in fact["text"].split()[-2:]).lower()
+
+
 def good_draft(prospect: dict, n: int = 0) -> dict:
     """A draft that passes every hard check for the prospect it was asked about."""
     fact = prospect["THE_FACT"]
     city = _lead(prospect, "City", "your area")
-    industry = _lead(prospect, "Company industry", "industrial").lower()
+    buyers = _buyers(prospect)
     body = [
         f"Your website says: {fact['text']} {OPENINGS[n % 4]}",
         MIDDLES[n % 4].format(city=city),
-        f'With QuickICP, you type "{industry} buyers in {city} with 50+ staff" and '
-        "see which firms match, who decides there and how to reach them.",
+        f'With QuickICP, you type "purchase heads at {buyers} in Nagpur with 50+ '
+        'staff" and see which firms match, who decides there and how to reach them.',
         QUESTIONS[n % 4],
     ]
-    if prospect["link"]["allowed"]:
-        body.append(prospect["link"]["url"])
     return {
+        "their_buyers": buyers,
         "fact_id": fact["id"],
         "subjects": [
             {"text": "Who could be your next buyer this year?", "type": "next_buyer"},
-            {"text": f"The buyers in {city} who have not heard", "type": "curiosity"},
+            {
+                "text": f"The {buyers} in {city} who have not heard",
+                "type": "their_buyers",
+            },
             {"text": "Where your next market could be", "type": "next_market"},
             {"text": "What the next stage of growth needs", "type": "growth"},
             {"text": "The next customer like your best one", "type": "next_buyer"},
         ],
         "body": body,
     }
-
-
-def variants_json(prospect: dict) -> str:
-    link = [prospect["link"]["url"]] if prospect["link"]["allowed"] else []
-    return json.dumps(
-        {
-            "variants": [
-                {
-                    "subjects": [
-                        {
-                            "text": f"Where will your next {w} come from?",
-                            "type": "next_buyer",
-                        },
-                        {
-                            "text": "The buyer next door you have not met",
-                            "type": "curiosity",
-                        },
-                    ],
-                    "body": [
-                        f"Ask most owners where the next {w} comes from, and the "
-                        "answer is a referral. You cannot decide when that happens.",
-                        MIDDLES[i].format(city="the next city"),
-                        "QuickICP helps you go to them first. You describe the "
-                        f'customer you want, like "{w} buyers with 50+ staff", and '
-                        "get matching companies with the right people to contact.",
-                        QUESTIONS[i],
-                        *link,
-                    ],
-                }
-                for i, w in enumerate(("customer", "buyer", "account", "client"))
-            ]
-        }
-    )
 
 
 def judge_json(score: int = 8, hard_fail=(), generic=False) -> str:
@@ -238,8 +225,6 @@ class ScriptedModel(FakeModel):
             return _Completion(step or judge_json(), output_tokens=150)
         self.writer_messages.append(messages)
         prospect = json.loads(messages[2]["content"])["PROSPECT"]
-        if name == "email_v2_thin":
-            return _Completion(step or variants_json(prospect), output_tokens=1200)
         self.n += 1
         content = step(prospect) if callable(step) else step
         return _Completion(content or json.dumps(good_draft(prospect, self.n - 1)))
@@ -264,8 +249,6 @@ def _engine(**kw) -> EngineV2:
     return EngineV2(
         writer_model="gpt-4o-mini",
         judge_model="gpt-4o-mini-judge",
-        playbook_model="gpt-4o",
-        playbooks=kw.pop("playbooks", MemoryPlaybookStore()),
         today=lambda: "2026-12-17",
         **kw,
     )
@@ -462,8 +445,6 @@ def _ctx(
         fact_text=fact,
         forbidden=("1000+ businesses",),
         never_say=("guaranteed", "sample list"),
-        signup_url=product["signup_url"],
-        link_allowed=True,
         sample_offer=False,
     )
     base.update(kw)
@@ -481,7 +462,7 @@ BODY = [
 ]
 SUBJECTS = (
     {"text": "Which country could buy your forgings next?", "type": "next_market"},
-    {"text": "The buyers in country number 10", "type": "curiosity"},
+    {"text": "The buyers in country number 10", "type": "their_buyers"},
 )
 
 
@@ -529,7 +510,7 @@ def test_the_five_approved_examples_pass_every_hard_check(index: int) -> None:
         subject_fixed=None if subject else "Re: earlier",
     )
     check = check_draft(
-        _draft(body, ({"text": subject or "x", "type": "curiosity"},)), ctx
+        _draft(body, ({"text": subject or "x", "type": "their_buyers"},)), ctx
     )
     assert check.hard == (), check.hard
     assert check.subject == (subject or "Re: earlier")
@@ -584,7 +565,7 @@ def _with(index: int, text: str) -> list[str]:
             "ask_not_last",
         ),
         (_with(3, "Tell me which market you want next."), "ask_not_last"),
-        ([*BODY, "https://evil.example.com/x"], "unsupported_url"),
+        ([*BODY, "https://evil.example.com/x"], "link_in_body"),
         (_with(1, "Many teams may see a {{first_name}} list."), "body_placeholder"),
         (_with(1, "Many teams may like a sample of buyers."), "sample_offer_off"),
         (_with(1, "Many say 1000+ businesses use it."), "forbidden_claim"),
@@ -598,11 +579,12 @@ def test_each_hard_check(body: list[str], code: str) -> None:
     assert all(detail for _, detail in problems)
 
 
-def test_the_link_follows_the_link_policy() -> None:
+def test_the_writer_never_writes_the_link() -> None:
     url = OBJECTIVE["product"]["signup_url"]
-    assert hard_problems([*BODY, url], _ctx()) == []
-    codes = {c for c, _ in hard_problems([*BODY, url], _ctx(link_allowed=False))}
-    assert codes == {"link_not_allowed"}
+    assert hard_problems(BODY, _ctx()) == []
+    codes = {c for c, _ in hard_problems([*BODY[:3], f"{BODY[3]} {url}"], _ctx())}
+    assert "link_in_body" in codes
+    assert "link_in_body" in {c for c, _ in hard_problems([*BODY, "www.x.in"], _ctx())}
 
 
 def test_subjects_hard_rules_skip_a_subject_and_soft_rules_only_rank() -> None:
@@ -611,7 +593,7 @@ def test_subjects_hard_rules_skip_a_subject_and_soft_rules_only_rank() -> None:
         {"text": "QuickICP for your sales team today", "type": "next_buyer"},
         {"text": "Your next buyer is waiting here!", "type": "next_buyer"},
         {"text": "Your 25 export markets and the next one", "type": "next_market"},
-        {"text": "Next country", "type": "curiosity"},  # too short: soft
+        {"text": "Next country", "type": "their_buyers"},  # too short: soft
         {"text": "Which country could buy your forgings next?", "type": "next_market"},
     )
     check = check_draft(_draft(subjects=subjects), _ctx())
@@ -625,7 +607,8 @@ def test_subjects_hard_rules_skip_a_subject_and_soft_rules_only_rank() -> None:
 
 def test_soft_checks_length_guess_wording_types_and_similarity() -> None:
     plain = _with(1, "A buyer in Pune is growing right now.")  # no guess word
-    soft = check_draft(_draft(plain, SUBJECTS[:1]), _ctx()).soft
+    draft = replace(_draft(plain, SUBJECTS[:1]), their_buyers="forging buyers")
+    soft = check_draft(draft, _ctx(evidence=FACT)).soft
     assert {"too_short", "no_guess_wording", "subject_types"} <= set(soft)
     text = "\n".join(BODY)
     recent = (recent_from("Old subject", text),)
@@ -658,7 +641,7 @@ def test_one_short_writer_call_from_one_fact_and_angle() -> None:
     model = ScriptedModel()
     outcome = _service(model).attempt(_inputs())
     assert outcome.kind == "GENERATED"
-    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-2"
+    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-3"
     assert model.v2_calls == [("email_v2", "gpt-4o-mini")] and model.max_tokens == [450]
     tags = outcome.tags
     assert tags["fact_type"] == "REACH" and tags["angle"] == "reach-next-place"
@@ -704,7 +687,7 @@ def test_two_failed_drafts_fall_back_with_their_cost() -> None:
         outcome.kind == "FALLBACK" and outcome.subject == PRODUCT["reference_subject"]
     )
     assert outcome.tags["fallback_reason"] == ["banned_word"]
-    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-2"
+    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-3"
 
 
 def test_soft_problems_never_rewrite_or_fall_back() -> None:
@@ -772,57 +755,37 @@ def test_the_judge_only_logs_when_turned_on() -> None:
     }
 
 
-def test_a_first_writer_error_is_left_to_the_runner() -> None:
-    with pytest.raises(ModelTimeout):
-        _service(ScriptedModel(email_v2=[ModelTimeout()])).attempt(_inputs())
+def test_a_timeout_is_retried_once_then_the_reference_is_sent() -> None:
+    model = ScriptedModel(email_v2=[ModelTimeout()])
+    outcome = _service(model).attempt(_inputs())
+    assert outcome.kind == "GENERATED" and outcome.tags["timeouts"] == 1
+    assert model.count("email_v2") == 2
+    model = ScriptedModel(email_v2=[ModelTimeout(), ModelTimeout()])
+    outcome = _service(model).attempt(_inputs())
+    assert outcome.kind == "FALLBACK" and model.count("email_v2") == 2
+    assert outcome.tags["fallback_reason"] == ["model_timeout"]
+    assert outcome.subject == PRODUCT["reference_subject"]
 
 
-def test_thin_evidence_uses_cached_persona_variants_without_fake_facts() -> None:
-    model, store = ScriptedModel(), MemoryPlaybookStore()
-    service = _service(model, research=SiteResearch(text=""), playbooks=store)
-    first = service.attempt(_inputs())
-    second = service.attempt(_inputs(frozen_variables={**PERSON, "first_name": "Ana"}))
-    assert model.v2_calls == [("email_v2_thin", "gpt-4o")] and model.max_tokens == [
-        1800
-    ]
-    assert first.kind == second.kind == "GENERATED" and first.facts_used == ()
-    assert first.tags["angle"] == "thin-persona" and second.tags["variants_cached"]
-    assert first.body_html != second.body_html  # the next variant
-    assert (
-        "THE_FACT" not in _prospect_of(model)
-        and _prospect_of(model)["THIN_VARIANTS"] == 4
-    )
-    service.attempt(_inputs(frozen_variables={**PERSON, "title": "Founder"}))
-    assert model.count("email_v2_thin") == 2  # a new persona
+def test_other_first_writer_errors_are_left_to_the_runner() -> None:
+    with pytest.raises(ModelRateLimited):
+        _service(ScriptedModel(email_v2=[ModelRateLimited()])).attempt(_inputs())
 
 
-def test_thin_variants_that_all_fail_fall_back() -> None:
-    bad = json.dumps(
-        {
-            "variants": [
-                {
-                    "subjects": [{"text": "We help you get orders", "type": "growth"}],
-                    "body": ["Our leading tool helps. Which one?"],
-                }
-            ]
-        }
-    )
-    model = ScriptedModel(email_v2_thin=[bad])
-    outcome = _service(model, research=SiteResearch(text="")).attempt(_inputs())
-    assert (
-        outcome.kind == "FALLBACK" and "banned_word" in outcome.tags["fallback_reason"]
-    )
-
-
-def test_link_policy_and_sample_offer_are_settings() -> None:
+def test_link_line_is_added_by_code_per_link_policy() -> None:
     model = ScriptedModel()
-    _service(model).attempt(_inputs(objective=_config(link_policy="none")))
-    assert _prospect_of(model)["link"] == {"allowed": False, "url": None}
+    outcome = _service(model).attempt(_inputs())
+    assert "link" not in _prospect_of(model)  # the writer never sees it
+    assert outcome.body_html.count("https://signup.example.com/quickicp") == 2
+    assert "<p>Try it free, no card needed: <a href=" in outcome.body_html
+    assert outcome.tags["link"] is True
+    for policy, step in (("none", 1), ("follow_ups", 1)):
+        model = ScriptedModel()
+        objective = _config(link_policy=policy)
+        out = _service(model).attempt(_inputs(objective=objective, step_position=step))
+        assert "signup.example.com" not in out.body_html and out.tags["link"] is False
     campaign = json.loads(model.writer_messages[0][1]["content"])["CAMPAIGN"]
     assert campaign["product"]["sample_list_offer"] is False
-    model = ScriptedModel()
-    _service(model).attempt(_inputs(objective=_config(link_policy="follow_ups")))
-    assert _prospect_of(model)["link"]["allowed"] is False
 
 
 def test_v1_campaigns_never_reach_engine_v2() -> None:
@@ -916,12 +879,13 @@ def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
         "[1/20] rich-auto-parts" in printed[0] and "subject [next_buyer]" in printed[0]
     )
     assert "hard: none" in printed[0]
-    # THIN variants: one call per persona across the batch, never a fake fact.
+    # THIN evidence: the approved email for the persona, no AI, no fake fact.
     thin = [r for r in rows if r["evidence_level"] == "THIN"]
-    assert all(r["facts_used"] == [] for r in thin)
-    assert model.count("email_v2_thin") == len({r["tags"]["persona"] for r in thin})
+    assert thin and all(r["facts_used"] == [] and r["cost_rs"] == 0 for r in thin)
+    assert all(r["path"] == "approved thin email" for r in thin), thin
     summary = dry_run.summary(rows)
     assert summary["written"] == len(written) and summary["emails"] == 20
+    assert summary["approved_thin"] == len(thin)
     v1 = dry_run.run(PROSPECTS, PRODUCT, writer=FakeModel(), judge=model, max_rs=100)
     report = {
         "v1": {"models": {}, "summary": dry_run.summary(v1), "rows": v1},
@@ -929,3 +893,284 @@ def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
     }
     table = dry_run.side_by_side(report)
     assert len(table.splitlines()) == 1 + 20 + 2 and "rich-auto-parts" in table
+
+
+# -- E2c: the real bad drafts of the gpt-4o-mini dry run ------------------------
+
+KAVACH = next(p for p in PROSPECTS if p["id"] == "rich-software")
+KAVACH_FACTS = (
+    "Kavach builds payroll and attendance software used by 3,000+ factories.\n"
+    "Offices in Pune, Chennai and Ahmedabad support customers in 12 states."
+)
+
+
+def _kavach_ctx(**kw) -> CheckContext:
+    return _ctx(
+        fact="Offices in Pune, Chennai and Ahmedabad support customers in 12 states.",
+        company="Kavach Infosoft",
+        evidence=KAVACH_FACTS,
+        own_industry=("software",),
+        city="Ahmedabad",
+        **kw,
+    )
+
+
+KAVACH_BODY = [
+    "Kavach has offices in Pune, Chennai and Ahmedabad and serves 12 states. "
+    "Which state is number 13?",
+    "It may be a factory near Pune that still runs payroll on Excel and opened a "
+    "second shed this year, but nobody from your team has called it yet.",
+    'With QuickICP, you type "HR heads at factories in Indore with 200+ workers" '
+    "and get the names, verified emails and phone numbers.",
+    "Which state has the most factories you have not reached?",
+]
+KAVACH_SUBJECTS = (
+    {"text": "The factories in state number 13", "type": "their_buyers"},
+)
+
+
+def _kavach(body=KAVACH_BODY, buyers="factories", subjects=KAVACH_SUBJECTS) -> Draft:
+    return Draft("E2", tuple(subjects), tuple(body), buyers)
+
+
+def test_1_their_buyers_come_from_the_evidence_never_own_industry() -> None:
+    check = check_draft(_kavach(), _kavach_ctx())
+    assert check.hard == (), check.hard
+    # The real bad draft: a payroll software maker's buyers as "software buyers".
+    bad = _kavach(
+        [
+            *KAVACH_BODY[:2],
+            'With QuickICP, you type "software buyers in Pune" and get the names.',
+            KAVACH_BODY[3],
+        ],
+        buyers="software buyers in Pune",
+        subjects=({"text": "Software buyers in Pune this year", "type": "growth"},),
+    )
+    codes = check_draft(bad, _kavach_ctx()).codes
+    assert "own_industry_buyers" in codes
+    invented = check_draft(replace(_kavach(), their_buyers="hospitals"), _kavach_ctx())
+    assert {"buyers_not_in_evidence", "search_not_their_buyers"} <= set(invented.codes)
+
+
+def test_1_the_writer_gets_the_lead_fact_and_the_buyer_fact() -> None:
+    model = ScriptedModel()
+    research = SiteResearch()
+    research.outcome = dry_run._research_of(KAVACH["pages"])
+    _service(model, research=research).attempt(
+        _inputs(frozen_variables=KAVACH["person"])
+    )
+    prospect = _prospect_of(model)
+    assert prospect["THE_FACT"]["type"] == "REACH"
+    assert "3,000+ factories" in prospect["BUYER_FACT"]["text"]
+    schema = model.writer_messages[0][0]["content"]
+    assert "their_buyers" in schema and "software buyers" in schema
+    facts = [_fact(1, "REACH"), _fact(2, "OFFERING", 9), _fact(3, "CUSTOMERS", 1)]
+    assert pick_buyer_fact(facts, facts[0]).id == "E3"
+    assert pick_buyer_fact(facts[:1], facts[0]) is None
+
+
+@pytest.mark.parametrize(
+    "search",
+    ["'factories in Indore'", "‘factories in Indore’", "“factories in Indore”"],
+)
+def test_2_single_double_and_curly_quotes_are_example_searches(search: str) -> None:
+    body = [*KAVACH_BODY[:2], f"You type {search} and get the names.", KAVACH_BODY[3]]
+    assert check_draft(_kavach(body), _kavach_ctx()).hard == ()
+
+
+def test_2_manufacturers_in_pune_in_single_quotes_is_no_unsupported_name() -> None:
+    body = [
+        *KAVACH_BODY[:2],
+        "You type 'manufacturers in Pune' and they're all there.",
+        KAVACH_BODY[3],
+    ]
+    # The real false block: the quoted search was not seen and Pune's
+    # 'manufacturers' raised unsupported_name.
+    assert hard_problems(body, _kavach_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "factories needing payroll software",
+        "factories looking for an HR tool",
+        "factories that want payroll help",
+        "factories with expansion underway",
+        "factories ready to buy",
+        "factories interested in payroll",
+    ],
+)
+def test_2_no_intent_words_inside_the_example_search(words: str) -> None:
+    body = [*KAVACH_BODY[:2], f'You type "{words} in Indore" and see.', KAVACH_BODY[3]]
+    assert "search_intent" in check_draft(_kavach(body), _kavach_ctx()).codes
+
+
+def test_2_next_place_angle_needs_another_city() -> None:
+    body = [
+        *KAVACH_BODY[:2],
+        'You type "factories in Ahmedabad" and see.',
+        *KAVACH_BODY[3:],
+    ]
+    assert check_draft(_kavach(body), _kavach_ctx()).hard == ()
+    next_place = check_draft(_kavach(body), _kavach_ctx(next_place=True))
+    assert next_place.codes == ("search_same_place",)
+    no_place = [
+        *KAVACH_BODY[:2],
+        'You type "factories with 200+ workers".',
+        *KAVACH_BODY[3:],
+    ]
+    assert "search_no_place" in check_draft(_kavach(no_place), _kavach_ctx()).soft
+
+
+def test_3_subjects_curious_questions_and_specific_first() -> None:
+    subjects = (
+        {"text": "Curious about your next factory buyer?", "type": "growth"},
+        {"text": "Who could be your next factory buyer", "type": "next_buyer"},
+        {"text": "Who are the buyers in Vadodara now?", "type": "next_market"},
+        {"text": "Which factories near Pune have not heard?", "type": "their_buyers"},
+    )
+    check = check_draft(_kavach(subjects=subjects), _kavach_ctx())
+    assert check.subject == subjects[3]["text"] and check.hard == ()
+    only_generic = check_draft(_kavach(subjects=subjects[:3]), _kavach_ctx())
+    assert only_generic.subject == subjects[2]["text"]
+    assert "subject_generic" in only_generic.soft
+    none = check_draft(_kavach(subjects=subjects[:2]), _kavach_ctx())
+    assert none.codes == ("no_valid_subject",) and "Curious" in none.hard[0][1]
+    prompt = WRITER_SYSTEM_PROMPT
+    assert '"curious"' in prompt and "curiosity" not in SUBJECT_TYPES
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        "Many companies find it hard to reach new buyers.",
+        "Many teams spend hours on lists.",
+        "It is hard. Many firms miss the new ones.",
+        "Many businesses grow by referral.",
+        "Sales teams often struggle to find the right person.",
+        "Teams may face many challenges with new markets.",
+    ],
+)
+def test_4_vague_middle_paragraphs_are_blocked(middle: str) -> None:
+    body = [KAVACH_BODY[0], middle, *KAVACH_BODY[2:]]
+    assert "vague_middle" in check_draft(_kavach(body), _kavach_ctx()).codes
+
+
+def test_5_link_line_wording_comes_from_project_data() -> None:
+    model = ScriptedModel()
+    outcome = _service(model).attempt(_inputs())
+    text = dry_run.html_to_text(outcome.body_html)
+    assert text.rstrip().endswith(LINK_LINE)
+    assert "link" not in WRITER_SCHEMA["schema"]["properties"]
+    other = _config(link_text="Start free:")
+    outcome = _service(ScriptedModel()).attempt(_inputs(objective=other))
+    text = dry_run.html_to_text(outcome.body_html)
+    assert text.rstrip().endswith("Start free: https://signup.example.com/quickicp")
+
+
+@pytest.mark.parametrize(
+    ("title", "persona", "subject"),
+    [
+        ("Managing Director", "owner", "Where will your next big customer come from?"),
+        (
+            "Country Head India",
+            "country_head",
+            "Where will your next big customer come from?",
+        ),
+        ("Sales Head", "sales_head", "The work that happens before a good sales call"),
+        (
+            "Business Development Manager",
+            "bd",
+            "The work that happens before a good sales call",
+        ),
+        (
+            "Territory Manager",
+            "territory",
+            "The work that happens before a good sales call",
+        ),
+        (
+            "Relationship Manager",
+            "other",
+            "The work that happens before a good sales call",
+        ),
+        ("Marketing Manager", "marketing", "Who actually reads your campaign emails?"),
+    ],
+)
+def test_6_thin_evidence_sends_the_approved_email_with_no_ai(
+    title: str, persona: str, subject: str
+) -> None:
+    model = ScriptedModel()
+    person = {**PERSON, "title": title}
+    outcome = _service(model, research=SiteResearch(text="")).attempt(
+        _inputs(frozen_variables=person)
+    )
+    assert model.v2_calls == [] and outcome.cost_micros == 0
+    assert outcome.kind == "GENERATED" and outcome.subject == subject
+    assert outcome.tags["persona"] == persona and outcome.tags["thin"] == "approved"
+    assert outcome.facts_used == () and outcome.tags["angle"] == "thin-persona"
+    text = dry_run.html_to_text(outcome.body_html)
+    assert text.startswith("Hi Rohit,") and text.rstrip().endswith(LINK_LINE)
+
+
+def test_6_the_three_thin_emails_pass_every_hard_check() -> None:
+    assert ProductData.model_validate(OBJECTIVE["product"]).thin_emails[2].personas == [
+        "marketing"
+    ]
+    for email in THIN_EMAILS:
+        draft = Draft(
+            "",
+            ({"text": email["subject"], "type": "thin"},),
+            tuple(email["body"].split("\n")),
+        )
+        check = check_draft(draft, _ctx(fact="", company="Om Tools"))
+        assert check.hard == (), (email["subject"], check.hard)
+
+
+def test_6_no_thin_email_for_the_persona_sends_the_reference() -> None:
+    model = ScriptedModel()
+    objective = _config(thin_emails=THIN_EMAILS[2:])  # marketing only
+    outcome = _service(model, research=SiteResearch(text="")).attempt(
+        _inputs(objective=objective)
+    )
+    assert outcome.kind == "FALLBACK" and model.v2_calls == []
+    assert outcome.tags["fallback_reason"] == ["thin_no_email"]
+
+
+def test_7_a_follow_up_never_reuses_the_previous_question_or_search() -> None:
+    previous = "\n".join(["Hi Neha,", *KAVACH_BODY])
+    ctx = _kavach_ctx(step=2, previous_body=previous, subject_fixed="Re: x")
+    codes = check_draft(_kavach(), ctx).codes
+    assert {"repeats_previous_question", "repeats_previous_search"} <= set(codes)
+    new_point = [
+        "One more thought on your 12 states.",
+        "A factory that opened a second shed probably hires 50 new workers first, "
+        "and its HR head may still count attendance on paper.",
+        'You can ask QuickICP for "HR heads at factories in Nagpur with 200+ workers".',
+        "Would Nagpur be a good place to test this?",
+    ]
+    assert check_draft(_kavach(new_point), ctx).hard == ()
+    model = ScriptedModel()
+    prev = PreviousEmail("Before", previous, "reach-next-place", (), (), 3)
+    _service(model).attempt(_inputs(step_position=2, previous=prev))
+    assert _prospect_of(model)["previous_email"]["body"] == previous
+    assert "Never reuse its question or its search" in WRITER_SYSTEM_PROMPT
+
+
+def test_9_double_punctuation_is_cleaned_in_code() -> None:
+    assert tidy("Which city has the most factories??") == (
+        "Which city has the most factories?"
+    )
+    assert tidy("Is Indore next?.") == "Is Indore next?"
+    assert tidy("Good,, then.") == "Good, then."
+    data = good_draft(_prospect_of_first())
+    data["body"][-1] = "Which state is next??"
+    data["subjects"][0]["text"] = "Who buys next??"
+    draft = parse_draft(json.dumps(data))
+    assert draft.paragraphs[-1] == "Which state is next?"
+    assert draft.subjects[0]["text"] == "Who buys next?"
+
+
+def _prospect_of_first() -> dict:
+    model = ScriptedModel()
+    _service(model).attempt(_inputs())
+    return _prospect_of(model)

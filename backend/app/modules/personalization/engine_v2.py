@@ -1,21 +1,26 @@
-"""Email engine v2 (E2, simplified in E2b).
+"""Email engine v2 (E2, simplified in E2b, E2c quality).
 
 Per email:
 1. CODE picks one lead fact from the evidence pack by type (GROWTH > REACH >
    CUSTOMERS > SIZE > OFFERING) and an angle for that type, rotated within the
-   batch. Generic rules only, nothing about one product.
+   batch, plus the best other CUSTOMERS or OFFERING fact (who buys from them).
+   Generic rules only, nothing about one product.
 2. ONE short writer call: the fixed instructions and the campaign block (product
    data and the project's style examples) first, so the provider caches them;
-   then the fact, angle, persona and link rule. Out: 5 subjects, 1 body, fact id.
+   then the two facts, angle and persona. Out: their_buyers (who buys from THIS
+   company), 5 subjects, 1 body, fact id. A model timeout is retried once, then
+   the reference is sent. Code adds the greeting and, per link_policy, the link
+   line (product.link_text + signup_url); the writer never writes a link.
 3. Code checks. HARD problems (wrong company, unknown numbers or names, forbidden
    or banned words, asks, links, copied examples) block; SOFT ones (length,
    subject echo, similarity, guess wording) only score.
 4. At most one rewrite, only for HARD problems (with the draft and the exact
    problems) or a near-duplicate of a batch email (with a new angle). The best
    clean draft is sent; with none, the approved reference email.
-THIN evidence (no website fact): 3-4 persona variants in the same style, written
-once per campaign and persona and cached; no fake facts. The judge is off for
-live v2 unless the setting turns it on, and then it only logs.
+THIN evidence (no website fact): no AI. The project's approved email for the
+persona (product.thin_emails) is checked and sent; none for the persona means
+the reference. The judge is off for live v2 unless the setting turns it on, and
+then it only logs.
 
 Trust: website text, lead fields and earlier emails reach the model only as JSON
 data. Product facts, claims, offers and examples come from the campaign's
@@ -28,7 +33,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -38,17 +43,12 @@ from app.modules.personalization.context_builder import build_context
 from app.modules.personalization.cost import cost_micros
 from app.modules.personalization.evidence import EvidenceFact, pack_from_research
 from app.modules.personalization.judge import judge_email
-from app.modules.personalization.playbook import (
-    PERSONA_PAIN,
-    MemoryPlaybookStore,
-    PlaybookStore,
-    persona_of,
-    variants_key,
-)
+from app.modules.personalization.playbook import PERSONA_PAIN, persona_of
 from app.modules.personalization.ports import (
     Fact,
     MalformedOutput,
     ModelError,
+    ModelTimeout,
     RecentEmail,
 )
 from app.modules.personalization.text_utils import (
@@ -77,12 +77,13 @@ if TYPE_CHECKING:
 TEXT_SIMILAR = 0.6  # share of 3-word shingles copied from another email
 EXAMPLE_RUN = 8  # words in a row that may not be copied from a style example
 RECENT_IN_PROMPT = 5
-THIN_VARIANTS = 4
-THIN_MAX_TOKENS = 1800
-SUBJECT_TYPES = ("curiosity", "next_buyer", "next_market", "growth")
+SUBJECT_TYPES = ("their_buyers", "next_buyer", "next_market", "growth")
 
 # Fact types, most useful first (the evidence pack's own types).
 FACT_ORDER = ("GROWTH", "REACH", "CUSTOMERS", "SIZE", "OFFERING")
+# The second fact, which says who buys from them, best first.
+BUYER_ORDER = ("CUSTOMERS", "OFFERING")
+NEXT_PLACE_ANGLE = "reach-next-place"
 # The angle each fact type opens (generic sales strategy, no product), in the
 # order they rotate within a batch. The id is stored as the email's angle.
 ANGLES: dict[str, tuple[tuple[str, str], ...]] = {
@@ -184,9 +185,35 @@ _LEGAL_NAME_RE = re.compile(
     r"\b((?:[A-Z][\w&.'-]*\s){1,4}(?:Pvt\.?\s*Ltd\.?|Private Limited|Limited|Ltd\.?|"
     r"LLP|Inc\.?))"
 )
-# An example search in double quotes ("steel fabricators in Gujarat with 50+
-# employees"): its places, roles and sizes are allowed.
-_QUOTED_RE = re.compile(r"[\"“”]([^\"“”\n]{2,160})[\"“”]")
+# An example search in quotes, double, single or curly ("steel fabricators in
+# Gujarat", 'manufacturers in Pune', ‘...’): its places, roles and sizes are
+# allowed. A single quote opens only after a non-letter, so "they've" is no quote.
+_QUOTED_RE = re.compile(
+    r"[\"“”]([^\"“”\n]{2,160})[\"“”]"
+    r"|(?<![A-Za-z])['‘]([^'‘’\n]{2,160})['’](?![A-Za-z])"
+)
+# An example search is [role at] company type + place + size: never intent.
+_SEARCH_INTENT_RE = re.compile(
+    r"\b(need(s|ing)?|looking for|wants?|wanting|underway|ready to buy|interested)\b",
+    re.IGNORECASE,
+)
+_SEARCH_PLACE_RE = re.compile(r"\bin\s+[A-Z]")
+# The middle paragraph shows one concrete scene, never a vague generality.
+_VAGUE_RE = re.compile(
+    r"(?:^|(?<=[.!?:]\s))many (companies|teams|firms|businesses)\b|"
+    r"\bstruggl\w*|\bfac(e|es|ing) (\w+ )?challenges\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CURIOUS_RE = re.compile(r"\bcurio(us|sity)\b", re.IGNORECASE)
+_QUESTION_RE = re.compile(
+    r"^\s*((who|what|where|which|when|how|why)\s+(is|are|was|were|will|would|"
+    r"could|can|do|does|did|should|has|have)|(is|are|do|does|can|will|could|"
+    r"would|should|has|have)\s)\b",
+    re.IGNORECASE,
+)
+_PUNCT_RUN_RE = re.compile(r"[?!.,;:](?:\s*[?!.,;:])+")
+# Words too general to show who the buyers are (stems, see _stems).
+_GENERIC_STEMS = frozenset("buyer place grow compa firms busin peopl teams".split())
 _SENTENCE_RE = re.compile(r"(?<=[.!?:])\s+|\n")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _PLACEHOLDER_RE = re.compile(
@@ -220,6 +247,8 @@ SOFT_PENALTY = {
     "subject_not_answered": 10,
     "no_guess_wording": 10,
     "subject_types": 5,
+    "subject_generic": 10,
+    "search_no_place": 10,
     "subject_similar": 10,
     "opening_similar": 10,
     "body_similar": 20,
@@ -238,17 +267,26 @@ Never promise orders, sales or results.
 Copy the style of STYLE_EXAMPLES: their shape, length, plain words and tone. \
 Never copy their facts, names, numbers, searches or sentences.
 
+FIRST write their_buyers: who buys from THIS company, from THE_FACT and \
+BUYER_FACT (e.g. "hospitals" for a maker of hospital beds). Never "<their own \
+industry> buyers": a software maker's buyers are not "software buyers". The \
+subjects, the body and the example search are all about their_buyers.
+
 BODY, {min_words} to {max_words} words, short paragraphs, in this order:
-a) THE_FACT about their company, said plainly and correctly, and the question \
-it raises about their next buyer, market or growth. Follow THE_ANGLE.
-b) What often happens to companies like theirs, in concrete everyday detail, \
-worded as a guess (may, often, probably, many). Use PERSONA_PAIN.
+a) THE_FACT said plainly and correctly, and the question it raises about their \
+next buyers. Follow THE_ANGLE.
+b) One concrete scene from their_buyers' world, worded as a guess (may, \
+probably, often): a new shed going up, a contractor starting two projects, a \
+plant still on Excel. Use PERSONA_PAIN. Never "Many companies/teams/firms/\
+businesses", "struggle" or "face challenges".
 c) The product in 1-2 sentences, only from PRODUCT_FACTS and APPROVED_CLAIMS, \
-with one realistic example search for THIS company in double quotes (their \
-kind of buyer, a place, a size).
-d) One easy, specific question. It is the only ask, and the last question.
-e) Only if link.allowed is true: a last line with link.url, nothing else.
-No greeting (it is added) and no sign-off. At most 2 question marks. Never \
+with one example search in double quotes: only [a role at] their_buyers' \
+company type + a place + an optional size, like "purchase heads at hospitals \
+in Indore with 100+ beds". No wish or intent in it (needing, looking for, \
+want, interested, ready to buy, underway). When THE_ANGLE is the next place, \
+the place is not PROSPECT.city.
+d) One easy, specific question: the only ask, and the last line.
+No greeting, sign-off or link: code adds them. At most 2 question marks. Never \
 start a sentence with "As a ...". No hype or buzzwords (platform, leading, \
 seamless, AI-powered, guaranteed). Numbers and names only from the data; you \
 may name the next one after a number in THE_FACT ("2,001", "12th state"). \
@@ -256,19 +294,19 @@ Nothing of a kind listed in forbidden_claims or never_say. Offer only items \
 from deliverables; if sample_list_offer is false, never offer a sample or list.
 
 SUBJECTS: five, each {subject_min} to {subject_max} plain words, about THEIR \
-next buyer, order, market or growth, never about us or the product. At least \
-one "curiosity" and one "next_buyer" or "next_market", made specific with their \
-product, customer type or place. The body must answer each one. Never "we \
-help", "increase your business", "one click", "guaranteed", "get orders", or \
-any promise of orders or sales. No "!", no "Re:"/"Fwd:". Not like avoid_subjects.
+next buyers, market or growth, never about us or the product. Each names \
+their_buyers, their product, or a real number or place from the data; never \
+generic like "Who are the buyers now?". A question ends with "?". Never \
+"curious" or "curiosity", "we help", "increase your business", "one click", \
+"guaranteed", any promise of orders or sales, "!", "Re:" or "Fwd:". Not like \
+avoid_subjects. The body must answer each one.
 
-A follow-up (step 2+) brings one new point about the same fact, is shorter, \
-and never says "just checking in" or "following up".
+A follow-up (step 2+) is shorter and adds ONE new point to previous_email (a \
+sharper buyer type, a second filter, a new place), like the last style \
+example. Never reuse its question or its search; never "just checking in" or \
+"following up".
 If FIX is present, this is your one rewrite: keep what was good in FIX.draft \
 and fix exactly FIX.problems.
-If THIN_VARIANTS is present, no company fact is known: write that many \
-different emails for this kind of buyer in general, never pretending to know \
-the company; the example search describes a typical buyer of theirs.
 Return only the JSON schema; fact_id is THE_FACT's id.
 """
 
@@ -285,34 +323,18 @@ _SUBJECTS = {
         },
     },
 }
-_BODY = {"type": "array", "items": _STR}
 WRITER_SCHEMA: dict[str, Any] = {
     "name": "email_v2",
     "strict": True,
     "schema": {
         "type": "object",
         "additionalProperties": False,
-        "required": ["fact_id", "subjects", "body"],
-        "properties": {"fact_id": _STR, "subjects": _SUBJECTS, "body": _BODY},
-    },
-}
-THIN_SCHEMA: dict[str, Any] = {
-    "name": "email_v2_thin",
-    "strict": True,
-    "schema": {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["variants"],
+        "required": ["their_buyers", "fact_id", "subjects", "body"],
         "properties": {
-            "variants": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["subjects", "body"],
-                    "properties": {"subjects": _SUBJECTS, "body": _BODY},
-                },
-            }
+            "their_buyers": _STR,
+            "fact_id": _STR,
+            "subjects": _SUBJECTS,
+            "body": {"type": "array", "items": _STR},
         },
     },
 }
@@ -323,6 +345,7 @@ class Draft:
     fact_id: str
     subjects: tuple[Mapping[str, str], ...]  # text, type
     paragraphs: tuple[str, ...]  # the body without the greeting
+    their_buyers: str = ""  # who buys from THIS company (the writer's first field)
 
 
 @dataclass(frozen=True)
@@ -348,8 +371,6 @@ class CheckContext:
     fact_text: str  # its numbers may be said "plus one"
     forbidden: tuple[str, ...]  # literal phrases quoted in forbidden_claims
     never_say: tuple[str, ...]
-    signup_url: str | None
-    link_allowed: bool
     sample_offer: bool
     examples: tuple[str, ...] = ()
     previous_body: str | None = None
@@ -359,6 +380,12 @@ class CheckContext:
     max_words: int = 120
     subject_min: int = 5
     subject_max: int = 9
+    # Writer drafts only (empty for an approved THIN email): the website facts
+    # their_buyers must come from, and their own industry's words.
+    evidence: str = ""
+    own_industry: tuple[str, ...] = ()
+    city: str = ""
+    next_place: bool = False  # the angle wants a place other than `city`
 
 
 @dataclass
@@ -408,19 +435,39 @@ def pick_fact(facts: Sequence[EvidenceFact]) -> EvidenceFact | None:
     )
 
 
+def pick_buyer_fact(
+    facts: Sequence[EvidenceFact], lead: EvidenceFact | None
+) -> EvidenceFact | None:
+    """The second fact: the best CUSTOMERS, else OFFERING fact other than the
+    lead one (who buys from them, so the email is about THEIR buyers)."""
+    order = {t: i for i, t in enumerate(BUYER_ORDER)}
+    return min(
+        (f for f in facts if f is not lead and f.type in order),
+        key=lambda f: (order[f.type], -f.score),
+        default=None,
+    )
+
+
 def greeting(first_name: str) -> str:
     return f"Hi {first_name}," if first_name else "Hi,"
 
 
+def tidy(text: str) -> str:
+    """One punctuation mark where the model wrote a run ("??", "?.", ",,")."""
+    return _PUNCT_RUN_RE.sub(
+        lambda m: "?" if "?" in m.group(0) else m.group(0)[0], text.strip()
+    )
+
+
 def _subjects(raw: object) -> tuple[Mapping[str, str], ...]:
     return tuple(
-        {"text": str(s["text"]).strip(), "type": str(s["type"])}
+        {"text": tidy(str(s["text"])), "type": str(s["type"])}
         for s in raw  # type: ignore[attr-defined]
     )
 
 
 def _paragraphs(raw: object) -> tuple[str, ...]:
-    paragraphs = [str(p).strip() for p in raw if str(p).strip()]  # type: ignore[attr-defined]
+    paragraphs = [tidy(str(p)) for p in raw if str(p).strip()]  # type: ignore[attr-defined]
     # The greeting is added by code; drop one the model wrote anyway.
     if paragraphs and _GREETING_RE.match(paragraphs[0]):
         paragraphs = paragraphs[1:]
@@ -434,6 +481,7 @@ def parse_draft(content: object) -> Draft:
             fact_id=str(data["fact_id"]).strip()[:20],
             subjects=_subjects(data["subjects"]),
             paragraphs=_paragraphs(data["body"]),
+            their_buyers=str(data["their_buyers"]).strip()[:120],
         )
     except (ValueError, KeyError, TypeError) as exc:
         raise MalformedOutput("writer output was not understood") from exc
@@ -442,27 +490,8 @@ def parse_draft(content: object) -> Draft:
     return draft
 
 
-def parse_variants(content: object) -> list[dict[str, Any]]:
-    """THIN variants, as cached: [{"subjects": [...], "body": [...]}]."""
-    try:
-        data = json.loads(content) if isinstance(content, str) else None
-        variants = [
-            {
-                "subjects": list(_subjects(v["subjects"])),
-                "body": list(_paragraphs(v["body"])),
-            }
-            for v in data["variants"][:THIN_VARIANTS]
-        ]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise MalformedOutput("variants output was not understood") from exc
-    variants = [v for v in variants if v["subjects"] and v["body"]]
-    if not variants:
-        raise MalformedOutput("variants output was incomplete")
-    return variants
-
-
 def _quoted(text: str) -> list[str]:
-    return [m.group(1) for m in _QUOTED_RE.finditer(text)]
+    return [m.group(1) or m.group(2) for m in _QUOTED_RE.finditer(text)]
 
 
 def _plain(text: str) -> str:
@@ -515,6 +544,10 @@ def _subject_problems(text: str, ctx: CheckContext, numbers: set[str]) -> list[s
         problems.append(f"has the number {n}, which is not in the data")
     if any(len(w) >= 5 and w.isupper() for w in _WORD_RE.findall(text)):
         problems.append("uses capitals")
+    if m := _CURIOUS_RE.search(text):
+        problems.append(f"says '{m.group(0)}'")
+    if _QUESTION_RE.match(text) and not text.endswith("?"):
+        problems.append("is a question without '?'")
     return problems
 
 
@@ -529,6 +562,58 @@ def _runs(text: str) -> set[tuple[str, ...]]:
 
 def _stems(text: str) -> set[str]:
     return {_SAME.get(w, w)[:5] for w in significant_tokens(text)}
+
+
+def _specific(text: str) -> set[str]:
+    return _stems(text) - _GENERIC_STEMS
+
+
+def _last_question(text: str) -> str:
+    questions = re.findall(r"[^.!?\n]*\?", text)
+    return questions[-1].strip() if questions else ""
+
+
+def own_industry_words(industry: str) -> tuple[str, ...]:
+    return tuple(sorted(w for w in significant_tokens(industry) if len(w) >= 3))
+
+
+def buyer_problems(draft: Draft, ctx: CheckContext) -> list[tuple[str, str]]:
+    """A writer draft must be about who buys from THIS company (hard)."""
+    out: list[tuple[str, str]] = []
+    buyers = draft.their_buyers
+    if not _specific(buyers) & _specific(ctx.evidence):
+        out.append(
+            (
+                "buyers_not_in_evidence",
+                f"their_buyers '{buyers}' must say who buys from this company, "
+                "from THE_FACT or BUYER_FACT.",
+            )
+        )
+    if ctx.own_industry:
+        own = re.compile(
+            rf"\b({'|'.join(map(re.escape, ctx.own_industry))})\s+"
+            r"(buyers?|customers?|clients?)\b",
+            re.IGNORECASE,
+        )
+        text = "\n".join(
+            [buyers, *(s["text"] for s in draft.subjects), *draft.paragraphs]
+        )
+        for m in own.finditer(text):
+            if m.group(0).lower() not in ctx.evidence.lower():
+                detail = (
+                    f"'{m.group(0)}' are not their buyers: write about their_buyers."
+                )
+                if ("own_industry_buyers", detail) not in out:
+                    out.append(("own_industry_buyers", detail))
+    quoted = _quoted("\n".join(draft.paragraphs))
+    if quoted and not any(_specific(q) & _specific(buyers) for q in quoted):
+        out.append(
+            (
+                "search_not_their_buyers",
+                f"The example search must be for their_buyers ('{buyers}').",
+            )
+        )
+    return out
 
 
 def hard_problems(
@@ -580,24 +665,49 @@ def hard_problems(
         flag("as_a_role", "Do not start a sentence with 'As a ...'.")
     if not ctx.sample_offer and _SAMPLE_RE.search(text):
         flag("sample_offer_off", "Do not offer a sample or a free list.")
+    for m in _VAGUE_RE.finditer(text):
+        flag(
+            "vague_middle",
+            f"Remove '{m.group(0)}': show one concrete scene from their buyers' "
+            "world, worded as a guess.",
+        )
 
     # One ask: the last question; at most 2 question marks.
-    urls = extract_urls(text)
-    body = content[:-1] if len(content) > 1 and extract_urls(content[-1]) else content
     if text.count("?") > 2:
         flag("too_many_questions", "Use at most 2 question marks.")
-    if not body[-1].rstrip().endswith("?"):
+    if not content[-1].rstrip().endswith("?"):
         flag("ask_not_last", "End the body with one easy, specific question.")
-    for p in body[:-1]:
+    for p in content[:-1]:
         if m := _ASK_RE.search(p):
             flag("ask_not_last", f"'{m.group(0)}' is an ask before the last question.")
+    # Code adds the link line (link_policy); the text never carries one.
+    if extract_urls(text) or re.search(r"https?://|www\.", text):
+        flag("link_in_body", "Do not write a link: code adds it.")
 
-    if urls and not ctx.link_allowed:
-        flag("link_not_allowed", "Do not put a link in this email.")
-    elif urls - ({ctx.signup_url} if ctx.signup_url else set()) or (
-        len(re.findall(r"https?://", text)) > 1
-    ):
-        flag("unsupported_url", "The only link allowed is link.url, once.")
+    # The example search: [role at] company type + place + size, nothing else.
+    for q in quoted:
+        if m := _SEARCH_INTENT_RE.search(q):
+            flag(
+                "search_intent",
+                f"Remove '{m.group(0)}' from the example search: only [role at] "
+                "company type + place + size.",
+            )
+        if ctx.next_place and ctx.city and f" {_norm(ctx.city)} " in f" {_norm(q)} ":
+            flag(
+                "search_same_place",
+                f"The example search needs a place other than {ctx.city}.",
+            )
+
+    # A follow-up adds a new point: never the previous question or search.
+    if ctx.previous_body:
+        before = _last_question(ctx.previous_body)
+        if before and (
+            containment(word_shingles(_last_question(text)), word_shingles(before))
+            >= TEXT_SIMILAR
+        ):
+            flag("repeats_previous_question", "Ask a new question, not the last one.")
+        if {_norm(q) for q in quoted} & {_norm(q) for q in _quoted(ctx.previous_body)}:
+            flag("repeats_previous_search", "Write a new example search.")
 
     # The style examples teach the style only.
     runs = _runs(text)
@@ -616,9 +726,14 @@ def hard_problems(
 def check_draft(draft: Draft, ctx: CheckContext) -> Check:
     """Every code check. Pure. Picks the best subject that passes the hard rules."""
     hard = hard_problems(draft.paragraphs, ctx)
+    writer = bool(ctx.evidence)  # an approved THIN email has no their_buyers
+    if writer:
+        hard += buyer_problems(draft, ctx)
     soft: list[str] = []
     content = list(draft.paragraphs)
     text = "\n".join(content)
+    if any(not _SEARCH_PLACE_RE.search(q) for q in _quoted(text)):
+        soft.append("search_no_place")
 
     words = len(text.split())
     if words < ctx.min_words:
@@ -656,10 +771,12 @@ def check_draft(draft: Draft, ctx: CheckContext) -> Check:
         subject, subject_type = ctx.subject_fixed, "thread"
     else:
         types = {s["type"] for s in draft.subjects}
-        if "curiosity" not in types or not types & {"next_buyer", "next_market"}:
+        if writer and "their_buyers" not in types:
             soft.append("subject_types")
         numbers = allowed_numbers(ctx)
         answer = _stems(text) | _stems(ctx.fact_text)
+        # Specific: names their buyers or product (the facts), or a number.
+        named = _specific(draft.their_buyers) | _specific(ctx.fact_text)
         recent_subjects = {_norm(r.subject) for r in ctx.recent}
         best: tuple[int, int] | None = None
         chosen_miss: list[str] = []
@@ -678,6 +795,13 @@ def check_draft(draft: Draft, ctx: CheckContext) -> Check:
                 ),
                 *(["subject_not_answered"] if not _stems(s["text"]) & answer else []),
                 *(["subject_similar"] if _norm(s["text"]) in recent_subjects else []),
+                *(
+                    ["subject_generic"]
+                    if writer
+                    and not _specific(s["text"]) & named
+                    and not re.search(r"\d", s["text"])
+                    else []
+                ),
             ]
             rank = (len(miss), i)
             if best is None or rank < best:
@@ -707,27 +831,22 @@ class EngineV2:
         *,
         writer_model: str,
         judge_model: str,
-        playbook_model: str,
         pass_mark: int = 75,
         writer_max_tokens: int = 450,
         judge_enabled: bool = False,
         body_words: tuple[int, int] = (75, 120),
         subject_words: tuple[int, int] = (5, 9),
-        playbooks: PlaybookStore | None = None,
         today: Any = lambda: datetime.now(UTC).date().isoformat(),
     ) -> None:
         self.writer_model = writer_model
         self.judge_model = judge_model
-        # The THIN variants (once per campaign and persona) use this model.
-        self.playbook_model = playbook_model
         self._pass_mark = pass_mark
         self._max_tokens = writer_max_tokens
         self._judge_enabled = judge_enabled
         self._body_words = body_words
         self._subject_words = subject_words
-        self._playbooks = playbooks or MemoryPlaybookStore()
         self._today = today
-        # Angle rotation within this engine's batch (per fact type / persona).
+        # Angle rotation within this engine's batch (per fact type).
         self._turns: dict[str, int] = {}
         # The dry run sets a list here to see every draft; live leaves it None.
         self.trace: list[dict[str, Any]] | None = None
@@ -749,9 +868,9 @@ class EngineV2:
     def attempt(
         self, inputs: GenerationInputs, service: PersonalizationService
     ) -> AttemptOutcome:
-        """Raises a ModelError only from the first writer call or the THIN
-        variants call (the runner's retry policy applies); after that every
-        failure falls back."""
+        """Raises a ModelError only from the first writer call (the runner's retry
+        policy applies), except a timeout: that is retried once here, then the
+        reference is sent. After the first draft every failure falls back."""
         config = inputs.objective
         variables = inputs.frozen_variables
         research = service._research.research(
@@ -785,11 +904,11 @@ class EngineV2:
             )
 
         ws = str(inputs.workspace_id)
-        model = (
-            service._model
-        )  # the service's one adapter; each call's model is a setting
+        model = service._model  # the one adapter; each call's model is a setting
         fact = pick_fact(pack.facts)
+        buyer_fact = pick_buyer_fact(pack.facts, fact)
         previous = inputs.previous
+        city = str(variables.get("city") or "").strip()
         link_allowed = bool(product.signup_url) and (
             product.link_policy == "all"
             or (product.link_policy == "follow_ups" and inputs.step_position > 1)
@@ -814,8 +933,6 @@ class EngineV2:
             fact_text=fact.text if fact else "",
             forbidden=tuple(q for c in product.forbidden_claims for q in _quoted(c)),
             never_say=tuple(config.never_say),
-            signup_url=product.signup_url,
-            link_allowed=link_allowed,
             sample_offer=product.sample_list_offer,
             examples=tuple(product.style_examples),
             previous_body=previous.body_text if previous else None,
@@ -825,6 +942,11 @@ class EngineV2:
             max_words=self._body_words[1],
             subject_min=self._subject_words[0],
             subject_max=self._subject_words[1],
+            evidence="\n".join(f.text for f in pack.facts),
+            own_industry=own_industry_words(
+                str(variables.get("company_industry") or "")
+            ),
+            city=city,
         )
         # Fixed for the whole campaign: cached by the provider after the system prompt.
         campaign = {
@@ -841,10 +963,6 @@ class EngineV2:
             },
             "STYLE_EXAMPLES": product.style_examples,
         }
-        link = {
-            "allowed": link_allowed,
-            "url": product.signup_url if link_allowed else None,
-        }
         context_digest = hashlib.sha256(
             json.dumps(
                 [dict(lead.recipient), fact.text if fact else None, persona],
@@ -852,55 +970,88 @@ class EngineV2:
             ).encode("utf-8")
         ).hexdigest()
 
-        if fact is None:
-            chosen, angle = self._thin(
-                model, campaign, persona, link, ctx, inputs, spend, ws, tags
+        def usage() -> dict[str, Any]:
+            tags.update(
+                model=spend.model, calls=spend.calls, cost_micros=spend.cost_micros
             )
+            return {
+                "model": spend.model,
+                "input_tokens": spend.input_tokens,
+                "output_tokens": spend.output_tokens,
+                "latency_ms": spend.latency_ms,
+                "cost_micros": spend.cost_micros,
+            }
+
+        if fact is None:
+            # Approved as written: no their_buyers, and it may be a style example.
+            thin_ctx = replace(ctx, evidence="", examples=())
+            chosen = self._thin(product, persona, thin_ctx, tags)
+            angle = THIN_ANGLE
+            if chosen is None:
+                tags["fallback_reason"] = ["thin_no_email"]
+                return service._reference_outcome(
+                    inputs, context_digest=context_digest, tags=tags, **common
+                )
         else:
             prospect: dict[str, Any] = {
                 "company": company,
                 "title": str(variables.get("title") or ""),
+                "city": city,
                 "LEAD_FACTS": [f.text for f in lead.facts],
                 "THE_FACT": {"id": fact.id, "type": fact.type, "text": fact.text},
                 "PERSONA_PAIN": PERSONA_PAIN[persona],
                 "step": inputs.step_position,
-                "link": link,
                 "avoid_subjects": [r.subject for r in inputs.recent][:RECENT_IN_PROMPT],
             }
+            if buyer_fact is not None:
+                prospect["BUYER_FACT"] = {
+                    "type": buyer_fact.type,
+                    "text": buyer_fact.text,
+                }
             if previous is not None:
                 prospect["previous_email"] = {
                     "subject": previous.subject,
                     "body": previous.body_text,
                     "days_since_sent": previous.days_since_sent,
                 }
-            chosen, angle = self._write_best(
-                model, campaign, prospect, fact, ctx, inputs, spend, ws, tags
-            )
+            try:
+                chosen, angle = self._write_best(
+                    model, campaign, prospect, fact, ctx, inputs, spend, ws, tags
+                )
+            except ModelTimeout:
+                tags["fallback_reason"] = ["model_timeout"]
+                return service._reference_outcome(
+                    inputs,
+                    context_digest=context_digest,
+                    tags=tags,
+                    **common,
+                    **usage(),
+                )
 
         draft, check = chosen
         tags.update(
             angle=angle,
             fact_type=fact.type if fact else None,
+            buyer_fact_type=buyer_fact.type if buyer_fact else None,
+            their_buyers=draft.their_buyers[:80] or None,
             subject_type=check.subject_type or None,
             words=len(" ".join(draft.paragraphs).split()),
-            link=bool(extract_urls("\n".join(draft.paragraphs))),
+            link=link_allowed,
             score=check.score,
             soft=list(check.soft),
             codes=list(check.codes)[:12],
         )
-        if not check.hard and self._judge_enabled and ctx.step == 1:
+        if not check.hard and self._judge_enabled and ctx.step == 1 and fact:
             tags["judge"] = self._judge(
                 model, draft, check, lead, pack, product, spend, ws
             )
-        tags.update(model=spend.model, calls=spend.calls, cost_micros=spend.cost_micros)
-        usage = {
-            "model": spend.model,
-            "input_tokens": spend.input_tokens,
-            "output_tokens": spend.output_tokens,
-            "latency_ms": spend.latency_ms,
-            "cost_micros": spend.cost_micros,
-        }
-        paragraphs = (greeting(first_name), *draft.paragraphs)
+        spent = usage()
+        link_line = (
+            [f"{product.link_text} {product.signup_url}".strip()]
+            if link_allowed and product.signup_url
+            else []
+        )
+        paragraphs = (greeting(first_name), *draft.paragraphs, *link_line)
         body_text = "\n".join(paragraphs)
         output_digest = hashlib.sha256(
             f"{check.subject}\x00{body_text}".encode()
@@ -913,12 +1064,10 @@ class EngineV2:
                 output_digest=output_digest,
                 tags=tags,
                 **common,
-                **usage,
+                **spent,
             )
 
-        allowed = frozenset(
-            {product.signup_url} if link_allowed and product.signup_url else set()
-        )
+        allowed = frozenset({product.signup_url} if link_line else set())
         body = inject_preheader(
             render_for_config(
                 config, sanitize_email_html(assemble_body_html(paragraphs, allowed))
@@ -947,7 +1096,7 @@ class EngineV2:
             prompt_version=ENGINE_V2_PROMPT_VERSION,
             tags=tags,
             **common,
-            **usage,
+            **spent,
         )
 
     def _trace(self, what: str, angle: str, draft: Draft, check: Check) -> None:
@@ -957,6 +1106,7 @@ class EngineV2:
                     "draft": what,
                     "angle": angle,
                     "fact_id": draft.fact_id,
+                    "their_buyers": draft.their_buyers,
                     "subjects": [dict(s) for s in draft.subjects],
                     "chosen_subject": check.subject,
                     "body": "\n".join(draft.paragraphs),
@@ -978,12 +1128,28 @@ class EngineV2:
         ws: str,
         tags: dict[str, Any],
     ) -> tuple[tuple[Draft, Check], str]:
-        """The first draft, at most one rewrite, then the best clean draft."""
+        """The first draft (a timeout retried once), at most one rewrite, then
+        the best clean draft."""
         previous_angle = inputs.previous.angle if inputs.previous else None
         angle_id, angle_text = self.next_angle(fact.type, avoid=previous_angle)
-        first = self._write(
-            model, campaign, {**prospect, "THE_ANGLE": angle_text}, ctx, spend, ws
-        )
+
+        def write(
+            angle: str, text: str, extra: Mapping[str, Any]
+        ) -> tuple[Draft, Check]:
+            return self._write(
+                model,
+                campaign,
+                {**prospect, "THE_ANGLE": text, **extra},
+                replace(ctx, next_place=angle == NEXT_PLACE_ANGLE),
+                spend,
+                ws,
+            )
+
+        try:
+            first = write(angle_id, angle_text, {})
+        except ModelTimeout:
+            tags["timeouts"] = 1
+            first = write(angle_id, angle_text, {})  # a second timeout falls back
         self._trace("first", angle_id, *first)
         drafts = [(first, angle_id)]
         draft, check = first
@@ -996,6 +1162,7 @@ class EngineV2:
                 problems.append("Too close to another email: write it from THE_ANGLE.")
             fix = {
                 "draft": {
+                    "their_buyers": draft.their_buyers,
                     "subjects": [s["text"] for s in draft.subjects],
                     "body": list(draft.paragraphs),
                 },
@@ -1003,14 +1170,7 @@ class EngineV2:
             }
             tags["rewrites"] = 1
             try:
-                second = self._write(
-                    model,
-                    campaign,
-                    {**prospect, "THE_ANGLE": angle_text, "FIX": fix},
-                    ctx,
-                    spend,
-                    ws,
-                )
+                second = write(angle_id, angle_text, {"FIX": fix})
                 self._trace("rewrite", angle_id, *second)
                 drafts.append((second, angle_id))
             except ModelError as exc:
@@ -1066,65 +1226,23 @@ class EngineV2:
         ]
 
     def _thin(
-        self,
-        model: Any,
-        campaign: Mapping[str, Any],
-        persona: str,
-        link: Mapping[str, Any],
-        ctx: CheckContext,
-        inputs: GenerationInputs,
-        spend: _Spend,
-        ws: str,
-        tags: dict[str, Any],
-    ) -> tuple[tuple[Draft, Check], str]:
-        """No website fact: one of the persona's cached variants (written once per
-        campaign and persona, approved through the samples like every email)."""
-        key = variants_key(
-            campaign_id=inputs.campaign_id,
-            persona=persona,
-            product=campaign["product"] | {"examples": campaign["STYLE_EXAMPLES"]},
-            objective=inputs.objective.objective_core(),
-            model=self.playbook_model,
-            link_allowed=bool(link["allowed"]),
-        )
-        cached = self._playbooks.get(key)
-        variants = cached.get("variants") if cached else None
-        tags["variants_cached"] = bool(variants)
-        if not variants:
-            completion = model._complete(
-                messages=self._messages(
-                    campaign,
-                    {
-                        "THIN_VARIANTS": THIN_VARIANTS,
-                        "persona": persona,
-                        "PERSONA_PAIN": PERSONA_PAIN[persona],
-                        "link": link,
-                    },
-                    ctx,
-                ),
-                schema=THIN_SCHEMA,
-                max_tokens=THIN_MAX_TOKENS,
-                workspace_ref=ws,
-                model=self.playbook_model,
-            )
-            spend.add("variants", completion)
-            variants = parse_variants(completion.content)
-            self._playbooks.put(key, persona, {"variants": variants})
-        start = self._turn(f"thin:{persona}") + inputs.step_position - 1
-        tried: list[tuple[Draft, Check]] = []
-        for k in range(len(variants)):
-            v = variants[(start + k) % len(variants)]
-            draft = Draft("", _subjects(v["subjects"]), _paragraphs(v["body"]))
-            check = check_draft(draft, ctx)
-            self._trace(
-                f"variant {(start + k) % len(variants) + 1}", THIN_ANGLE, draft, check
-            )
-            tried.append((draft, check))
-            if not check.hard and not check.near_duplicate:
-                break
-        clean = [t for t in tried if not t[1].hard]
+        self, product: Any, persona: str, ctx: CheckContext, tags: dict[str, Any]
+    ) -> tuple[Draft, Check] | None:
+        """No website fact: no AI. The project's approved email for the persona,
+        checked like every draft (a follow-up repeating it falls back)."""
+        email = next((e for e in product.thin_emails if persona in e.personas), None)
+        tags["thin"] = "approved" if email else "none"
         tags["rewrites"] = 0
-        return (clean[0] if clean else tried[0]), THIN_ANGLE
+        if email is None:
+            return None
+        draft = Draft(
+            "",
+            ({"text": tidy(email.subject), "type": "thin"},),
+            _paragraphs(email.body.split("\n")),
+        )
+        check = check_draft(draft, ctx)
+        self._trace("approved thin email", THIN_ANGLE, draft, check)
+        return draft, check
 
     def _judge(
         self,

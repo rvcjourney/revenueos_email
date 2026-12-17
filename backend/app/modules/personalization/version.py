@@ -10,10 +10,11 @@ from __future__ import annotations
 # should invalidate earlier sample approvals and be recorded on each generation.
 PROMPT_VERSION = "hp-2"
 # The v2 engine (E2b: one code-picked fact and angle, short writer, hard/soft
-# checks, style examples, cached THIN variants). A campaign
+# checks, style examples; E2c: their_buyers, a code-added link line, approved
+# THIN emails instead of AI variants). A campaign
 # runs it only when its stored objective says `"engine": "v2"`, so the version
 # is part of that campaign's approval digest and v1 approvals stay as they are.
-ENGINE_V2_PROMPT_VERSION = "e2-2"
+ENGINE_V2_PROMPT_VERSION = "e2-3"
 
 
 def prompt_version_for(config: object) -> str:

@@ -1,5 +1,5 @@
 {
-  "_note": "Synthetic dry-run product data. Product facts live in data, never in code. v1 reads objective + reference_*; v2 also reads objective.product (the same shape the Brain copies from revenueos_projects.email_product). Sample-list offer is OFF and link_policy is 'all' until Naitik decides. style_examples: the 5 approved E2b examples (style only, never content).",
+  "_note": "Synthetic dry-run product data. Product facts live in data, never in code. v1 reads objective + reference_*; v2 also reads objective.product (the same shape the Brain copies from revenueos_projects.email_product). Sample-list offer is OFF and link_policy is 'all' until Naitik decides. style_examples: the 5 approved E2b examples (style only, never content). link_text: the words before the sign-up link code adds. thin_emails: approved emails sent as written for THIN evidence, by persona (E2c).",
   "link_policy": "all",
   "objective": {
     "objective": "Start a conversation with B2B sales leaders about finding new customers faster",
@@ -50,6 +50,34 @@
         "Subject: Which builders is your team not calling yet?\nHi [name],\nCrescent serves 600 builders and fabricators across 4 states. How many more are buying steel in the same cities from someone else?\nMost teams know their regular buyers well. The new contractor who started two projects this year is easier to miss, and by the time his name comes up, the supplier is often fixed.\nWith QuickICP, you type \"construction companies in Siliguri\" and see who is there, who to speak to and how to reach them.\nWhich of your 4 states has the most room to grow?",
         "Subject: Where will your next big customer come from?\nHi [name],\nAsk most owners this question, and the answer is a referral or an exhibition. Both work well, but you can't decide when they will happen.\nSo some months are full and some are quiet, even when the product is good. Often the right buyer is in the next city and simply doesn't know you exist.\nQuickICP helps you go to them first. You describe the customer you want in one plain sentence, and get matching companies with the decision-maker's email and phone number.\nIf you could add one new type of customer this year, who would it be?",
         "Hi [name],\nOne more thought on your 12th state.\nFinding a dealer is only half the work. The better question is which dealers already sell to job shops, because they can start selling your lathes sooner.\nYou can ask QuickICP exactly that: \"machine tool dealers in Indore who supply job shops\". Then narrow it with a second line, like \"only companies with more than 20 employees\".\nWould Indore be a useful place to test this, or is another city higher on your list?"
+      ],
+      "link_text": "Try it free, no card needed:",
+      "thin_emails": [
+        {
+          "personas": [
+            "owner",
+            "country_head"
+          ],
+          "subject": "Where will your next big customer come from?",
+          "body": "Ask most owners this question, and the answer is a referral or an exhibition. Both work well, but you can't decide when they will happen.\nSo some months are full and some are quiet, even when the product is good. Often the right buyer is in the next city and simply doesn't know you exist.\nQuickICP helps you go to them first. You describe the customer you want in one plain sentence, and get matching companies with the decision-maker's email and phone number.\nIf you could add one new type of customer this year, who would it be?"
+        },
+        {
+          "personas": [
+            "sales_head",
+            "bd",
+            "territory",
+            "other"
+          ],
+          "subject": "The work that happens before a good sales call",
+          "body": "Before one good sales call, someone has to find the right company, then the right person, then a number that works.\nIn many teams, the salesperson does all three. On a busy week this is the first thing to get skipped, and a month later the pipeline feels thin.\nQuickICP does that part. Your team describes the customer in one plain sentence, like \"valve manufacturers in Ahmedabad with 50+ employees\", and gets the companies, the right people, and their verified emails and phone numbers.\nWho does this work in your team today?"
+        },
+        {
+          "personas": [
+            "marketing"
+          ],
+          "subject": "Who actually reads your campaign emails?",
+          "body": "A lot of campaigns go to info@ and sales@ addresses, because those are the easiest to find. The person who decides may never see them.\nSo the offer can be right and the message can be good, and still nothing comes back.\nQuickICP gives you names instead. You type \"purchase managers at pump makers in Coimbatore\" and get the people, with verified emails and phone numbers.\nHow many names on your current list are real decision-makers?"
+        }
       ]
     }
   },

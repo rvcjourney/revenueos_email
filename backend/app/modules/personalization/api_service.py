@@ -140,7 +140,7 @@ class PersonalizationApiService:
         digest = compute_approval_digest(
             config=config,
             steps=steps,
-            # v2 makes three kinds of call; changing any of their models needs
+            # v2 makes two kinds of call; changing any of their models needs
             # fresh samples, like the v1 model.
             model=(
                 "|".join(self.settings.personalization_v2_models)

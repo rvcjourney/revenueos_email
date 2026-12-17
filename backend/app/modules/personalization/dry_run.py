@@ -279,7 +279,11 @@ def run_v2(
         if outcome.kind == "GENERATED":
             recent.insert(0, recent_from(outcome.subject, body_text))
             row["path"] = (
-                "written after 1 rewrite" if tags.get("rewrites") else "written"
+                "approved thin email"
+                if tags.get("thin") == "approved"
+                else "written after 1 rewrite"
+                if tags.get("rewrites")
+                else "written"
             )
         else:
             row["path"] = "segment email: " + ",".join(
@@ -339,7 +343,8 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     total = sum(r["cost_rs"] for r in done)
     return {
         "emails": len(done),
-        "written": written,
+        "written": written,  # approved thin emails included
+        "approved_thin": sum(1 for r in done if r.get("path") == "approved thin email"),
         "fallback": len(done) - written,
         "total_rs": round(total, 6),
         "rs_per_email": round(total / len(done), 6) if done else 0,
@@ -364,9 +369,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="both engines (default: PERSONALIZATION_MODEL / _V2_WRITER_MODEL)",
     )
     parser.add_argument("--judge-model", help="default: the v2 judge model setting")
-    parser.add_argument(
-        "--playbook-model", help="v2 THIN variants; default: the v2 playbook setting"
-    )
     parser.add_argument("--limit", type=int, help="only the first N fixtures")
     parser.add_argument(
         "--judge", action="store_true", help="v2: run the judge too (logged only)"
@@ -403,15 +405,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     settings = get_settings()
     key = settings.personalization_openai_api_key.get_secret_value()
     base = settings.personalization_model or "gpt-4o-mini"
-    v2_writer, v2_judge, v2_playbook = (
-        m or base for m in settings.personalization_v2_models
-    )
+    v2_writer, v2_judge = (m or base for m in settings.personalization_v2_models)
     writer_model = args.writer_model or base
     judge_model = args.judge_model or v2_judge
-    playbook_model = args.playbook_model or v2_playbook
     v2_writer = args.writer_model or v2_writer
     prices = settings.personalization_prices_usd_per_mtok
-    for name in {writer_model, judge_model, playbook_model, v2_writer}:
+    for name in {writer_model, judge_model, v2_writer}:
         if not _priced(name, prices):
             print(f"No price for '{name}' in PERSONALIZATION_PRICES_USD_PER_MTOK.")
             return 2
@@ -422,7 +421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return check_models(
             key,
             settings.personalization_openai_base_url,
-            sorted({writer_model, judge_model, playbook_model, v2_writer}),
+            sorted({writer_model, judge_model, v2_writer}),
         )
 
     def model(name: str) -> OpenAIModel:
@@ -457,7 +456,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine = EngineV2(
                 writer_model=v2_writer,
                 judge_model=judge_model,
-                playbook_model=playbook_model,
                 pass_mark=args.pass_mark,
                 writer_max_tokens=args.writer_max_tokens
                 or settings.personalization_v2_writer_max_output_tokens,
@@ -483,7 +481,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "models": {
                     "writer": v2_writer,
                     "judge": judge_model,
-                    "playbook": playbook_model,
                 },
                 "summary": summary(rows),
                 "rows": rows,

@@ -40,6 +40,10 @@ StyleExample = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)
 ]
 LinkPolicy = Literal["all", "follow_ups", "none"]
+# Who the email is for, as engine v2 reads the job title (playbook.persona_of).
+Persona = Literal[
+    "owner", "sales_head", "bd", "territory", "marketing", "country_head", "other"
+]
 
 EmailFormat = Literal["TEXT", "HTML"]
 CompanySource = Literal["WEBSITE", "MANUAL"]
@@ -111,6 +115,22 @@ class CompanyProfile(BaseModel):
         return [clean_display_text(item) for item in value]
 
 
+class ThinEmail(BaseModel):
+    """An approved email sent as written when the website gives no fact (E2c):
+    no AI writes for THIN evidence. Body paragraphs are separated by new lines."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    personas: list[Persona] = Field(min_length=1, max_length=7)
+    subject: Phrase
+    body: StyleExample
+
+    @field_validator("subject", "body")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        return _clean(value)
+
+
 class ProductData(BaseModel):
     """What the sender's product is and may say (E2, engine v2 only): approved once
     per project on the platform and copied into each campaign's objective by the
@@ -133,6 +153,11 @@ class ProductData(BaseModel):
     tone: str = Field(default="", max_length=200)
     # Approved emails the writer copies the style of, never the content (E2b).
     style_examples: list[StyleExample] = Field(default_factory=list, max_length=5)
+    # The words before the sign-up link on the line code adds (E2c), e.g.
+    # "Try it free, no card needed:". The writer never writes the link.
+    link_text: str = Field(default="", max_length=200)
+    # THIN evidence: the approved email for the reader's persona (E2c).
+    thin_emails: list[ThinEmail] = Field(default_factory=list, max_length=7)
 
     @field_validator("signup_url")
     @classmethod
@@ -141,7 +166,7 @@ class ProductData(BaseModel):
             return None
         return clean_url(value)
 
-    @field_validator("name", "offer", "tone")
+    @field_validator("name", "offer", "tone", "link_text")
     @classmethod
     def _text(cls, value: str) -> str:
         return _clean(value)
