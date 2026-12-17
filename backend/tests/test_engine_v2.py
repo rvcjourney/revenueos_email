@@ -35,6 +35,7 @@ from app.modules.personalization.engine_v2 import (
     pick_buyer_fact,
     pick_fact,
     recent_from,
+    third_person,
     tidy,
 )
 from app.modules.personalization.evidence import EvidenceFact
@@ -133,7 +134,8 @@ def _buyers(prospect: dict) -> str:
     """Who buys from them, from the buyer fact (else the lead fact): its last two
     words, like a writer naming "tractor makers"."""
     fact = prospect.get("BUYER_FACT") or prospect["THE_FACT"]
-    return " ".join(w.strip(".,") for w in fact["text"].split()[-2:]).lower()
+    words = [w for w in fact["text"].split() if not any(c.isdigit() for c in w)]
+    return " ".join(w.strip(".,") for w in words[-2:]).lower()
 
 
 def good_draft(prospect: dict, n: int = 0) -> dict:
@@ -617,7 +619,18 @@ def test_soft_checks_length_guess_wording_types_and_similarity() -> None:
     follow = check_draft(
         _draft(), _ctx(step=2, previous_body=text, subject_fixed="Re: x")
     )
-    assert "repeats_previous" in follow.soft and follow.subject == "Re: x"
+    # The same email again is hard since E2d; some overlap only scores.
+    assert "repeats_previous_point" in follow.codes and follow.subject == "Re: x"
+    overlap = _with(1, "A new firm in Nagpur may buy from someone else, probably.")
+    partly = check_draft(
+        _draft(overlap),
+        _ctx(
+            step=2,
+            previous_body="\n".join(_with(0, "Hi, a new start here.")),
+            subject_fixed="x",
+        ),
+    )
+    assert "repeats_previous" in partly.soft
 
 
 def test_style_examples_are_product_data_at_most_five() -> None:
@@ -641,7 +654,7 @@ def test_one_short_writer_call_from_one_fact_and_angle() -> None:
     model = ScriptedModel()
     outcome = _service(model).attempt(_inputs())
     assert outcome.kind == "GENERATED"
-    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-3"
+    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-4"
     assert model.v2_calls == [("email_v2", "gpt-4o-mini")] and model.max_tokens == [450]
     tags = outcome.tags
     assert tags["fact_type"] == "REACH" and tags["angle"] == "reach-next-place"
@@ -649,7 +662,11 @@ def test_one_short_writer_call_from_one_fact_and_angle() -> None:
     assert tags["codes"] == [] and "judge" not in tags  # the judge is off by default
     assert outcome.cost_micros == tags["cost_micros"] > 0
     assert len(json.dumps(tags)) < 4096  # the 0052 column check
-    assert [f.text for f in outcome.facts_used] == [FACT]
+    # The site's "We supply" reaches the writer as the company (E2d).
+    assert [f.text for f in outcome.facts_used] == [
+        "Shakti Forgings supplies 14 OEMs across India and export forgings to 9 "
+        "countries."
+    ]
     assert "<p>Hi Rohit,</p>" in outcome.body_html and "QuickICP" in outcome.body_html
     # Fixed part first (cached): instructions, then product data and examples.
     messages = model.writer_messages[0]
@@ -659,7 +676,8 @@ def test_one_short_writer_call_from_one_fact_and_angle() -> None:
         and "Shakti" not in messages[1]["content"]
     )
     prospect = _prospect_of(model)
-    assert prospect["THE_FACT"]["text"] == FACT and "EVIDENCE" not in prospect
+    assert prospect["THE_FACT"]["text"].startswith("Shakti Forgings supplies 14 OEMs")
+    assert "EVIDENCE" not in prospect
     assert prospect["THE_ANGLE"].startswith("The next place")
     assert _tokens(messages) < 2500
 
@@ -687,7 +705,7 @@ def test_two_failed_drafts_fall_back_with_their_cost() -> None:
         outcome.kind == "FALLBACK" and outcome.subject == PRODUCT["reference_subject"]
     )
     assert outcome.tags["fallback_reason"] == ["banned_word"]
-    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-3"
+    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-4"
 
 
 def test_soft_problems_never_rewrite_or_fall_back() -> None:
@@ -1019,7 +1037,8 @@ def test_2_next_place_angle_needs_another_city() -> None:
         'You type "factories with 200+ workers".',
         *KAVACH_BODY[3:],
     ]
-    assert "search_no_place" in check_draft(_kavach(no_place), _kavach_ctx()).soft
+    # Since E2d a search without a named place blocks (search_shape).
+    assert "search_shape" in check_draft(_kavach(no_place), _kavach_ctx()).codes
 
 
 def test_3_subjects_curious_questions_and_specific_first() -> None:
@@ -1112,7 +1131,7 @@ def test_6_thin_evidence_sends_the_approved_email_with_no_ai(
     assert text.startswith("Hi Rohit,") and text.rstrip().endswith(LINK_LINE)
 
 
-def test_6_the_three_thin_emails_pass_every_hard_check() -> None:
+def test_6_the_seven_thin_emails_pass_every_hard_check() -> None:
     assert ProductData.model_validate(OBJECTIVE["product"]).thin_emails[2].personas == [
         "marketing"
     ]
@@ -1128,7 +1147,7 @@ def test_6_the_three_thin_emails_pass_every_hard_check() -> None:
 
 def test_6_no_thin_email_for_the_persona_sends_the_reference() -> None:
     model = ScriptedModel()
-    objective = _config(thin_emails=THIN_EMAILS[2:])  # marketing only
+    objective = _config(thin_emails=THIN_EMAILS[2:3])  # marketing only
     outcome = _service(model, research=SiteResearch(text="")).attempt(
         _inputs(objective=objective)
     )
@@ -1153,7 +1172,7 @@ def test_7_a_follow_up_never_reuses_the_previous_question_or_search() -> None:
     prev = PreviousEmail("Before", previous, "reach-next-place", (), (), 3)
     _service(model).attempt(_inputs(step_position=2, previous=prev))
     assert _prospect_of(model)["previous_email"]["body"] == previous
-    assert "Never reuse its question or its search" in WRITER_SYSTEM_PROMPT
+    assert "never reuse its question or its search" in WRITER_SYSTEM_PROMPT
 
 
 def test_9_double_punctuation_is_cleaned_in_code() -> None:
@@ -1174,3 +1193,215 @@ def _prospect_of_first() -> dict:
     model = ScriptedModel()
     _service(model).attempt(_inputs())
     return _prospect_of(model)
+
+
+# -- E2d: the real bad drafts of dry run c ------------------------------------
+
+
+def test_d1_we_about_the_prospect_is_the_wrong_speaker() -> None:
+    # The real bad draft: their site's first person copied as the sender's.
+    body = _with(0, "We supply 14 OEMs across India. So which is OEM number 15?")
+    ctx = _ctx(evidence=FACT)
+    assert "wrong_speaker" in {c for c, _ in hard_problems(body, ctx)}
+    ours = _with(0, "Our 14 OEMs across India are a strong base. Who is next?")
+    assert "wrong_speaker" in {c for c, _ in hard_problems(ours, ctx)}
+    fine = _with(0, "Shakti Forgings supplies 14 OEMs across India. Who is next?")
+    assert hard_problems(fine, ctx) == []
+    # "we" about the sender, or the country "US", is no fact about them.
+    assert hard_problems(_with(1, "We may see a buyer in Pune grow now."), ctx) == []
+    assert hard_problems(_with(1, "It may be a buyer in the US."), ctx) == []
+
+
+def test_d1_their_site_first_person_reaches_the_writer_as_the_company() -> None:
+    name = "Shakti Forgings Pvt Ltd"
+    assert third_person("We supply 14 OEMs across India.", name) == (
+        "Shakti Forgings supplies 14 OEMs across India."
+    )
+    assert third_person("We are an ISO 9001 forge.", name) == (
+        "Shakti Forgings is an ISO 9001 forge."
+    )
+    assert third_person("We've grown to 9 countries.", "Kavach") == (
+        "Kavach has grown to 9 countries."
+    )
+    assert third_person("Our plant also serves tractor makers.", "Kavach") == (
+        "Kavach's plant also serves tractor makers."
+    )
+    assert third_person("Talk to us. We also export.", "Om Tools") == (
+        "Talk to Om Tools. Om Tools also exports."
+    )
+    assert third_person("Exports to the US.", name) == "Exports to the US."
+    model = ScriptedModel()
+    _service(model).attempt(_inputs())
+    sent = json.dumps(_prospect_of(model))
+    assert "We supply" not in sent and "Shakti Forgings supplies 14 OEMs" in sent
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        "contractors with 50+ projects in Pune",
+        "dairy farms in Gujarat with 10+ acres",
+        "forging buyers in cities near Pune",
+        "tractor makers in states where Shakti isn't present",
+        "tractor makers with 200+ employees",  # no place
+        "tractor makers in India",  # a country, not a city, state or region
+    ],
+)
+def test_d2_example_search_names_a_place_and_sizes_only_in_employees(
+    search: str,
+) -> None:
+    body = _with(2, f'With QuickICP, you type "{search}" and get the people.')
+    assert "search_shape" in {c for c, _ in hard_problems(body, _ctx())}
+
+
+def test_d2_good_searches_narrowing_lines_and_quoted_remarks_pass() -> None:
+    for search in (
+        "pump manufacturers in Pune with 50+ employees",
+        "purchase heads at auto component makers in Chennai",
+        "steel fabricators across Gujarat with 100+ workers",
+    ):
+        body = _with(2, f'With QuickICP, you type "{search}" and get the people.')
+        assert hard_problems(body, _ctx()) == [], search
+    narrowing = _with(
+        2,
+        'You type "forging buyers in Nagpur". Then narrow it, like "only companies '
+        'with more than 20 employees".',
+    )
+    assert hard_problems(narrowing, _ctx()) == []
+    remark = _with(
+        1, 'The desk may say "please send an email", and it ends there probably.'
+    )
+    assert hard_problems(remark, _ctx()) == []
+
+
+def test_d3_customer_number_is_the_fact_number_plus_one() -> None:
+    fact = "ProArc: 2,000+ customers use our cutting machines."
+    ok = _with(0, "2,000+ customers use your machines. Who is customer number 2,001?")
+    assert "customer_number" not in {c for c, _ in hard_problems(ok, _ctx(fact=fact))}
+    bad = _with(0, "2,000+ customers use your machines. Who is customer number 2,500?")
+    assert "customer_number" in {c for c, _ in hard_problems(bad, _ctx(fact=fact))}
+    guessed = _with(0, "You supply 14 OEMs. Who is customer number 101?")
+    assert "customer_number" in {c for c, _ in hard_problems(guessed, _ctx())}
+
+
+def test_d3_a_year_from_the_fact_drops_only_that_subject() -> None:
+    fact = "Shakti Forgings has made crankshafts since 1988 for 14 OEMs."
+    subjects = (
+        {"text": "Since 1988, who buys your crankshafts next?", "type": "growth"},
+        {"text": "The OEM number 15 for your crankshafts", "type": "their_buyers"},
+    )
+    body = _with(0, "Shakti Forgings supplies 14 OEMs. So which is OEM number 15?")
+    check = check_draft(_draft(body, subjects), _ctx(fact=fact))
+    assert check.hard == () and check.subject == subjects[1]["text"]
+    only_year = check_draft(_draft(body, subjects[:1]), _ctx(fact=fact))
+    assert only_year.codes == ("no_valid_subject",)
+    assert "1988" in only_year.hard[0][1]
+
+
+def test_d4a_a_bad_unchosen_subject_only_drops_that_subject() -> None:
+    # The real false block: one "packaging buyer" subject failed the whole email.
+    evidence = "Shakti Forgings makes crankshafts for tractor makers.\n" + FACT
+    ctx = _ctx(evidence=evidence, own_industry=("packaging",))
+    subjects = (
+        {"text": "Packaging buyers in Pune this year", "type": "their_buyers"},
+        {"text": "Which tractor makers buy your crankshafts next?", "type": "growth"},
+    )
+    draft = replace(_draft(subjects=subjects), their_buyers="tractor makers")
+    body = _with(2, 'You type "tractor makers in Nagpur" and get the people.')
+    check = check_draft(replace(draft, paragraphs=tuple(body)), ctx)
+    assert check.hard == (), check.hard
+    assert check.subject == subjects[1]["text"]
+
+
+@pytest.mark.parametrize(
+    ("evidence", "buyers", "search"),
+    [
+        ("Seeds and tools for every farm in Punjab.", "farmers", "farmers in Punjab"),
+        (
+            "A distribution network of 40 partners in Gujarat.",
+            "dealers",
+            "dealers in Gujarat",
+        ),
+        (
+            "Pumps sold through dealers in 11 states.",
+            "distributors",
+            "distributors in Gujarat",
+        ),
+    ],
+)
+def test_d4b_word_families_from_the_evidence_are_accepted(
+    evidence: str, buyers: str, search: str
+) -> None:
+    body = _with(2, f'With QuickICP, you type "{search}" and get the people.')
+    subjects = ({"text": f"The {buyers} who have not heard of you", "type": "x"},)
+    draft = replace(_draft(body, subjects), their_buyers=buyers)
+    codes = check_draft(draft, _ctx(fact=evidence, evidence=evidence)).codes
+    assert not {"buyers_not_in_evidence", "search_not_their_buyers"} & set(codes)
+
+
+def _new_point(prospect: dict) -> str:
+    data = good_draft(prospect, 2)
+    data["body"][0] = "One more thought on your 9 export countries."
+    data["body"][2] = data["body"][2].replace("in Nagpur", "in Indore")
+    return json.dumps(data)
+
+
+def test_d5_a_follow_up_keeps_the_thread_subject_and_makes_a_new_point() -> None:
+    first = _service(ScriptedModel()).attempt(_inputs())
+    first_text = dry_run.html_to_text(first.body_html)
+    for subject in (first.subject, f"Re: {first.subject}"):
+        prev = PreviousEmail(subject, first_text, first.angle, (), (), 3)
+        model = ScriptedModel(email_v2=[_new_point])
+        outcome = _service(model).attempt(_inputs(step_position=2, previous=prev))
+        assert outcome.kind == "GENERATED" and outcome.subject == first.subject
+    # The same point again (its opening restated) blocks.
+    ctx = _ctx(step=2, previous_body="\n".join(BODY), subject_fixed="x")
+    again = [BODY[0], "A new firm in Nagpur may buy soon, probably.", *BODY[2:]]
+    assert "repeats_previous_point" in check_draft(_draft(again), ctx).codes
+    assert "makes ONE new point" in WRITER_SYSTEM_PROMPT
+
+
+def test_d6_the_dry_run_prints_the_email_exactly_as_sent() -> None:
+    printed: list[str] = []
+    rows = dry_run.run_v2(
+        PROSPECTS[:1],
+        PRODUCT,
+        model=ScriptedModel(),
+        engine=_engine(),
+        max_rs=100,
+        echo=printed.append,
+    )
+    sent = rows[0]["sent"]
+    assert sent.startswith(f"Subject: {rows[0]['subject']}\n\nHi ")
+    assert LINK_LINE in sent and "\n--\n" in sent and "Unsubscribe: " in sent
+    assert ">>> as sent:" in printed[0] and f"  > {LINK_LINE}" in printed[0]
+
+
+def test_d7_several_thin_emails_per_persona_least_used_first() -> None:
+    owner = {**PERSON, "title": "Managing Director"}
+    service = _service(ScriptedModel(), research=SiteResearch(text=""))
+    recent: list = []
+    subjects = []
+    for _ in range(4):
+        out = service.attempt(_inputs(frozen_variables=owner, recent=tuple(recent)))
+        assert out.kind == "GENERATED" and out.tags["thin"] == "approved"
+        subjects.append(out.subject)
+        recent.insert(0, recent_from(out.subject, dry_run.html_to_text(out.body_html)))
+    assert subjects == [
+        "Where will your next big customer come from?",
+        "If your biggest customer stopped ordering tomorrow?",
+        "The buyers in the next city don't know you",
+        "Where will your next big customer come from?",
+    ]
+    # A thin follow-up: the thread's subject, and not the email already sent.
+    first_text = dry_run.html_to_text(
+        service.attempt(_inputs(frozen_variables=owner)).body_html
+    )
+    prev = PreviousEmail(subjects[0], first_text, "thin-persona", (), (), 3)
+    out = service.attempt(
+        _inputs(frozen_variables=owner, step_position=2, previous=prev)
+    )
+    assert out.kind == "GENERATED" and out.subject == subjects[0]
+    assert "If your biggest customer" not in out.body_html  # the body is email A
+    assert "one or two customers bring" in out.body_html
+    assert len(ProductData.model_validate(OBJECTIVE["product"]).thin_emails) == 7

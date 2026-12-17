@@ -48,6 +48,10 @@ from app.modules.personalization.service import (
     PersonalizationService,
 )
 from app.modules.personalization.text_utils import html_to_text
+from app.modules.unsubscribe import compliance
+
+# The dry run has no message, so no real unsubscribe token.
+DRY_RUN_UNSUBSCRIBE = "https://api.example.com/u/<token>"
 
 FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "email_engine"
 WORKSPACE = uuid.UUID("00000000-0000-4000-8000-0000000000e1")
@@ -297,6 +301,7 @@ def run_v2(
             kind=outcome.kind,
             subject=outcome.subject,
             body_text=body_text,
+            sent=as_sent(outcome.subject, outcome.body_html),
             words=len(body_text.split()),
             facts_used=[f"{f.id}: {f.text}" for f in outcome.facts_used],
             angle=outcome.angle,
@@ -309,6 +314,16 @@ def run_v2(
         if echo:
             echo(show_row(n, len(prospects), row, spent))
     return rows
+
+
+def as_sent(subject: str, body_html: str) -> str:
+    """The email as the recipient gets it (plain-text part, built like
+    sending.service._compose_outbound): subject, the body with greeting and link
+    line, then the footer the send path adds, with the default footer text."""
+    footer = compliance.build_footer_text(
+        DRY_RUN_UNSUBSCRIBE, compliance.ComplianceInfo()
+    )
+    return f"Subject: {subject}\n\n{compliance.html_to_text(body_html)}\n\n{footer}"
 
 
 def show_row(n: int, total: int, row: Mapping[str, Any], spent_micros: int) -> str:
@@ -331,6 +346,9 @@ def show_row(n: int, total: int, row: Mapping[str, Any], spent_micros: int) -> s
         lines.append(f"  hard: {'; '.join(d['hard']) or 'none'}")
         lines.append(f"  soft: {', '.join(d['soft']) or 'none'}")
     lines.append(f">>> {row.get('kind')}: {row.get('subject')}")
+    if row.get("sent"):
+        lines.append(">>> as sent:")
+        lines += [f"  > {line}" for line in row["sent"].split("\n")]
     if row.get("judge"):
         lines.append(f"judge (log only): {row['judge']['total']}")
     return "\n".join(lines)

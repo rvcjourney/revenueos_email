@@ -156,8 +156,9 @@ class ProductData(BaseModel):
     # The words before the sign-up link on the line code adds (E2c), e.g.
     # "Try it free, no card needed:". The writer never writes the link.
     link_text: str = Field(default="", max_length=200)
-    # THIN evidence: the approved email for the reader's persona (E2c).
-    thin_emails: list[ThinEmail] = Field(default_factory=list, max_length=7)
+    # THIN evidence: approved emails by persona (E2c), several per persona; the
+    # least used recently in the workspace is sent (E2d).
+    thin_emails: list[ThinEmail] = Field(default_factory=list, max_length=12)
 
     @field_validator("signup_url")
     @classmethod

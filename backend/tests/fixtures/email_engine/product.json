@@ -1,5 +1,5 @@
 {
-  "_note": "Synthetic dry-run product data. Product facts live in data, never in code. v1 reads objective + reference_*; v2 also reads objective.product (the same shape the Brain copies from revenueos_projects.email_product). Sample-list offer is OFF and link_policy is 'all' until Naitik decides. style_examples: the 5 approved E2b examples (style only, never content). link_text: the words before the sign-up link code adds. thin_emails: approved emails sent as written for THIN evidence, by persona (E2c).",
+  "_note": "Synthetic dry-run product data. Product facts live in data, never in code. v1 reads objective + reference_*; v2 also reads objective.product (the same shape the Brain copies from revenueos_projects.email_product). Sample-list offer is OFF and link_policy is 'all' until Naitik decides. style_examples: the 5 approved E2b examples (style only, never content). link_text: the words before the sign-up link code adds. thin_emails: approved emails sent as written for THIN evidence, by persona (E2c), several per persona: the least used recently is sent (E2d).",
   "link_policy": "all",
   "objective": {
     "objective": "Start a conversation with B2B sales leaders about finding new customers faster",
@@ -77,6 +77,42 @@
           ],
           "subject": "Who actually reads your campaign emails?",
           "body": "A lot of campaigns go to info@ and sales@ addresses, because those are the easiest to find. The person who decides may never see them.\nSo the offer can be right and the message can be good, and still nothing comes back.\nQuickICP gives you names instead. You type \"purchase managers at pump makers in Coimbatore\" and get the people, with verified emails and phone numbers.\nHow many names on your current list are real decision-makers?"
+        },
+        {
+          "personas": [
+            "owner",
+            "country_head"
+          ],
+          "subject": "If your biggest customer stopped ordering tomorrow?",
+          "body": "In a lot of businesses, one or two customers bring a large part of the sales. It feels safe, until an order is delayed or a new purchase head takes over.\nEveryone agrees that more customers would help. But finding them takes time nobody in the team really has, so it waits for the next exhibition.\nQuickICP makes that first step short. You type \"pump manufacturers in Pune with 50+ employees\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich type of customer would you like to have more of?"
+        },
+        {
+          "personas": [
+            "owner",
+            "country_head"
+          ],
+          "subject": "The buyers in the next city don't know you",
+          "body": "Your team probably knows the regular buyers in your own city. But a few hundred kilometres away, someone may be buying the same product from a supplier they are not fully happy with.\nThey haven't said no to you. They may simply never have heard your name, because nobody from your side has called.\nQuickICP helps with that call. You describe the buyer in one plain sentence, like \"machine shops in Nashik\", and get the companies, the right people and their contact details.\nWhich city would you try first?"
+        },
+        {
+          "personas": [
+            "sales_head",
+            "bd",
+            "territory",
+            "other"
+          ],
+          "subject": "Why good sales calls never reach the right person",
+          "body": "A salesperson calls a company, and the reception desk says \"please send an email\". The email goes to info@, and that is often the end of it.\nIt is rarely a bad pitch. The person who decides may never know that someone called.\nQuickICP gives your team the name first. They type \"purchase heads at auto component makers in Chennai\" and get direct phone numbers and verified emails.\nHow many of your team's calls last week reached the person who decides?"
+        },
+        {
+          "personas": [
+            "sales_head",
+            "bd",
+            "territory",
+            "other"
+          ],
+          "subject": "What if the list was ready on Monday morning?",
+          "body": "On many Mondays, a sales team starts with the same question: who do we call this week?\nSomeone opens an old Excel sheet, someone searches LinkedIn, and by the time the list is ready it may already be Wednesday.\nWith QuickICP, the list takes one sentence: \"valve dealers in Rajkot\". You get the companies, the right people, and their verified emails and phone numbers, and you can download it as a CSV.\nHow does your team build its list today?"
         }
       ]
     }

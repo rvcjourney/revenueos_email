@@ -17,10 +17,14 @@ Per email:
 4. At most one rewrite, only for HARD problems (with the draft and the exact
    problems) or a near-duplicate of a batch email (with a new angle). The best
    clean draft is sent; with none, the approved reference email.
-THIN evidence (no website fact): no AI. The project's approved email for the
-persona (product.thin_emails) is checked and sent; none for the persona means
-the reference. The judge is off for live v2 unless the setting turns it on, and
-then it only logs.
+THIN evidence (no website fact): no AI. Of the project's approved emails for
+the persona (product.thin_emails) the one least used in the workspace's recent
+emails is checked and sent; none for the persona means the reference.
+E2d: the site's "we/our" reaches the writer as the company; an example search
+names a place and sizes only in employees; a follow-up keeps the thread's
+subject and makes a new point; a bad subject drops only itself.
+The judge is off for live v2 unless the setting turns it on, and then it only
+logs.
 
 Trust: website text, lead fields and earlier emails reach the model only as JSON
 data. Product facts, claims, offers and examples come from the campaign's
@@ -197,7 +201,27 @@ _SEARCH_INTENT_RE = re.compile(
     r"\b(need(s|ing)?|looking for|wants?|wanting|underway|ready to buy|interested)\b",
     re.IGNORECASE,
 )
-_SEARCH_PLACE_RE = re.compile(r"\bin\s+[A-Z]")
+# A named city, state or region ("in Pune", "across Gujarat"); not "in India".
+_SEARCH_PLACE_RE = re.compile(r"\b(?:in|across)\s+(?!India\b)[A-Z]")
+# A place described, not named ("cities near Pune", "states where ...").
+_SEARCH_VAGUE_PLACE_RE = re.compile(
+    r"\b(near|nearby|around|where|outside|except|excluding|without|beyond|not)\b|n't\b",
+    re.IGNORECASE,
+)
+# A size in a search: only a headcount ("50+ employees"), never projects or acres.
+_SEARCH_SIZE_RE = re.compile(r"\d[\d,]*\s*\+?\s*([A-Za-z]+)")
+_HEADCOUNT = frozenset({"employees", "workers", "staff"})
+# A paragraph with an example search (not a remark like "please send an email").
+_SEARCH_VERB_RE = re.compile(
+    r"\b(type[sd]?|typing|write[s]?|search(es)?|ask[s]?|enter[s]?|describe[s]?)\b",
+    re.IGNORECASE,
+)
+_CUSTOMER_NO_RE = re.compile(
+    r"\b(?:customer|client|buyer)\s+(?:number|no\.?|#)\s*(\d[\d,]*)", re.IGNORECASE
+)
+_YEAR_RE = re.compile(r"\b(?:19|20)\d\d\b")
+# The sender speaking ("we", "our", "us"; not the country "US").
+_WE_RE = re.compile(r"\b(we|we're|we've|our|ours|us)\b", re.IGNORECASE)
 # The middle paragraph shows one concrete scene, never a vague generality.
 _VAGUE_RE = re.compile(
     r"(?:^|(?<=[.!?:]\s))many (companies|teams|firms|businesses)\b|"
@@ -238,8 +262,14 @@ _SAME = {
         "place",
     ),
     **dict.fromkeys("grow growth growing expand expansion expanding".split(), "grow"),
-    **dict.fromkeys("dealer dealers distributor distributors".split(), "dealer"),
+    **dict.fromkeys(
+        "dealer dealers dealership dealerships distributor distributors distribution "
+        "distribute distributes distributing".split(),
+        "dealer",
+    ),
 }
+# Word families: "farm" ~ "farmers" ~ "farming", "build" ~ "builders".
+_SUFFIXES = ("ings", "ers", "ing", "er")
 SOFT_PENALTY = {
     "too_short": 15,
     "too_long": 15,
@@ -248,11 +278,10 @@ SOFT_PENALTY = {
     "no_guess_wording": 10,
     "subject_types": 5,
     "subject_generic": 10,
-    "search_no_place": 10,
     "subject_similar": 10,
+    "repeats_previous": 15,
     "opening_similar": 10,
     "body_similar": 20,
-    "repeats_previous": 15,
     "filler_followup": 15,
 }
 
@@ -273,23 +302,28 @@ industry> buyers": a software maker's buyers are not "software buyers". The \
 subjects, the body and the example search are all about their_buyers.
 
 BODY, {min_words} to {max_words} words, short paragraphs, in this order:
-a) THE_FACT said plainly and correctly, and the question it raises about their \
-next buyers. Follow THE_ANGLE.
+a) THE_FACT said plainly and correctly, about THEM: "<company> supplies ..." \
+or "your team supplies ...", never "we", "our" or "us" (that is the sender). \
+Then the question it raises about their next buyers. Follow THE_ANGLE.
 b) One concrete scene from their_buyers' world, worded as a guess (may, \
 probably, often): a new shed going up, a contractor starting two projects, a \
 plant still on Excel. Use PERSONA_PAIN. Never "Many companies/teams/firms/\
 businesses", "struggle" or "face challenges".
 c) The product in 1-2 sentences, only from PRODUCT_FACTS and APPROVED_CLAIMS, \
 with one example search in double quotes: only [a role at] their_buyers' \
-company type + a place + an optional size, like "purchase heads at hospitals \
-in Indore with 100+ beds". No wish or intent in it (needing, looking for, \
-want, interested, ready to buy, underway). When THE_ANGLE is the next place, \
-the place is not PROSPECT.city.
+company type + one named city, state or region + an optional size in \
+employees, like "purchase heads at hospitals in Indore with 100+ employees". \
+Never a place described instead of named ("cities near Pune", "states where \
+they are not present") and never a size in projects, acres, beds or rupees. \
+No wish or intent in it (needing, looking for, want, interested, ready to \
+buy, underway). When THE_ANGLE is the next place, the place is not \
+PROSPECT.city.
 d) One easy, specific question: the only ask, and the last line.
 No greeting, sign-off or link: code adds them. At most 2 question marks. Never \
 start a sentence with "As a ...". No hype or buzzwords (platform, leading, \
 seamless, AI-powered, guaranteed). Numbers and names only from the data; you \
-may name the next one after a number in THE_FACT ("2,001", "12th state"). \
+may name the next one after a number in THE_FACT ("2,001", "12th state"); \
+"customer number N" only when N is THE_FACT's number plus one. \
 Nothing of a kind listed in forbidden_claims or never_say. Offer only items \
 from deliverables; if sample_list_offer is false, never offer a sample or list.
 
@@ -298,13 +332,14 @@ next buyers, market or growth, never about us or the product. Each names \
 their_buyers, their product, or a real number or place from the data; never \
 generic like "Who are the buyers now?". A question ends with "?". Never \
 "curious" or "curiosity", "we help", "increase your business", "one click", \
-"guaranteed", any promise of orders or sales, "!", "Re:" or "Fwd:". Not like \
-avoid_subjects. The body must answer each one.
+"guaranteed", any promise of orders or sales, "!", "Re:" or "Fwd:", or a \
+year from THE_FACT. Not like avoid_subjects. The body must answer each one.
 
-A follow-up (step 2+) is shorter and adds ONE new point to previous_email (a \
-sharper buyer type, a second filter, a new place), like the last style \
-example. Never reuse its question or its search; never "just checking in" or \
-"following up".
+A follow-up (step 2+) keeps previous_email's subject (code sets it), is \
+shorter and makes ONE new point that previous_email did not make (a sharper \
+buyer type, a second filter, a new place), like the last style example. \
+Never restate its fact or opening, never reuse its question or its search; \
+never "just checking in" or "following up".
 If FIX is present, this is your one rewrite: keep what was good in FIX.draft \
 and fix exactly FIX.problems.
 Return only the JSON schema; fact_id is THE_FACT's id.
@@ -425,6 +460,64 @@ def recent_from(subject: str, body_text: str) -> RecentEmail:
     return RecentEmail(subject=subject, opening=opening_of(paragraphs), body=body_text)
 
 
+_LEGAL_SUFFIX_RE = re.compile(
+    r"[\s,]+(pvt\.?|private|ltd\.?|limited|llp|inc\.?|co\.?)\b.*$", re.IGNORECASE
+)
+_BE = {
+    "are": "is",
+    "were": "was",
+    "have": "has",
+    "do": "does",
+    "re": "is",
+    "ve": "has",
+    "ll": "will",
+    "d": "would",
+}
+_KEEP = frozenset("can could will would shall should may might must".split())
+_WE_VERB_RE = re.compile(
+    r"\b[Ww]e(?:['’](re|ve|ll|d)\b|\s+((?:also|now|currently|proudly|already|still|"
+    r"only|even|today)\s+)?([a-z]+)\b)"
+)
+
+
+def short_company(company: str) -> str:
+    """ "Shakti Forgings Pvt Ltd" -> "Shakti Forgings"."""
+    return _LEGAL_SUFFIX_RE.sub("", company).strip() or company
+
+
+def _third_person_verb(verb: str) -> str:
+    if verb in _BE:
+        return _BE[verb]
+    if verb in _KEEP or verb.endswith("ed"):
+        return verb
+    if verb.endswith(("s", "sh", "ch", "x", "z", "o")):
+        return verb + "es"
+    if len(verb) > 2 and verb.endswith("y") and verb[-2] not in "aeiou":
+        return verb[:-1] + "ies"
+    return verb + "s"
+
+
+def third_person(text: str, company: str) -> str:
+    """Their website's first person as their company, before the writer sees it:
+    "We supply 14 OEMs" -> "Shakti Forgings supplies 14 OEMs", "our" ->
+    "Shakti Forgings'", so the email never says "we" about the prospect.
+    shortcut: a verb after "and" stays as written ("and export"), the writer
+    restates the fact anyway; conjugate it if drafts show it."""
+    name = short_company(company)
+    if not name or not _WE_RE.search(text):
+        return text
+
+    def verb(m: re.Match[str]) -> str:
+        if m.group(1):
+            return f"{name} {_BE[m.group(1)]}"
+        return f"{name} {m.group(2) or ''}{_third_person_verb(m.group(3))}"
+
+    text = _WE_VERB_RE.sub(verb, text)
+    owner = f"{name}'" if name.endswith("s") else f"{name}'s"
+    text = re.sub(r"\b[Oo]urs?\b", owner, text)
+    return re.sub(r"\bus\b", name, text)
+
+
 def pick_fact(facts: Sequence[EvidenceFact]) -> EvidenceFact | None:
     """The one fact to write from: the most useful type, then the best score."""
     order = {t: i for i, t in enumerate(FACT_ORDER)}
@@ -494,6 +587,67 @@ def _quoted(text: str) -> list[str]:
     return [m.group(1) or m.group(2) for m in _QUOTED_RE.finditer(text)]
 
 
+def _searches(paragraphs: Sequence[str], product_name: str) -> list[str]:
+    """The example searches: quotes in a paragraph that names the product or
+    says type/write/search/ask/describe."""
+    product = _norm(product_name)
+    return [
+        q
+        for p in paragraphs
+        if _SEARCH_VERB_RE.search(p) or (product and product in _norm(p))
+        for q in _quoted(p)
+    ]
+
+
+def search_problems(search: str) -> list[str]:
+    """An example search is [role at] company type + a named city, state or
+    region + an optional size in employees. A narrowing line ("only companies
+    with more than 20 employees") needs no place."""
+    out: list[str] = []
+    narrowing = search.strip().lower().startswith("only ")
+    if not narrowing and not _SEARCH_PLACE_RE.search(search):
+        out.append(f"'{search}' needs a named city, state or region (\"in Pune\").")
+    if m := _SEARCH_VAGUE_PLACE_RE.search(search):
+        out.append(f"Remove '{m.group(0)}' from '{search}': name the place itself.")
+    for m in _SEARCH_SIZE_RE.finditer(search):
+        if m.group(1).lower() not in _HEADCOUNT:
+            out.append(
+                f"'{m.group(0)}' in '{search}': give size only as employees "
+                '("with 50+ employees").'
+            )
+    return out
+
+
+def customer_number_problems(text: str, fact_text: str) -> list[str]:
+    """ "customer number N" only as the fact's own number plus one."""
+    allowed = {int(n) + 1 for n in extract_numbers(fact_text) if n.isdigit()}
+    return [
+        f"'{m.group(0)}' must be the fact's number plus one"
+        for m in _CUSTOMER_NO_RE.finditer(text)
+        if int(m.group(1).replace(",", "")) not in allowed
+    ]
+
+
+def speaker_problems(text: str, prospect_facts: str) -> list[str]:
+    """We/our/us next to a fact about the prospect: their website's first person
+    copied as if the sender said it ("We supply 14 OEMs across India")."""
+    if not prospect_facts.strip():
+        return []
+    numbers = extract_numbers(prospect_facts)
+    stems = _specific(prospect_facts)
+    out: list[str] = []
+    for sentence in _SENTENCE_RE.split(_plain(text)):
+        we = [m for m in _WE_RE.finditer(sentence) if m.group(0) != "US"]
+        if we and (
+            extract_numbers(sentence) & numbers or len(_specific(sentence) & stems) >= 2
+        ):
+            out.append(
+                f"'{sentence.strip()}' says '{we[0].group(0)}' about their company: "
+                'write it as the company ("<Company> supplies ...") or "you".'
+            )
+    return out
+
+
 def _plain(text: str) -> str:
     """The text a reader takes as our own statement: no example searches, no URLs."""
     return _QUOTED_RE.sub(" ", _URL_RE.sub(" ", text))
@@ -514,7 +668,7 @@ def unknown_names(text: str, known: set[str]) -> list[str]:
                 or low in known
                 or low in _COMMON_NAMES
                 or (word.isupper() and len(word) <= 4)  # HR, GST, CSV, OEM
-                or (word.endswith("s") and low[:-1] in known)
+                or (word.endswith("s") and low[:-1] in known | _COMMON_NAMES)
             ):
                 continue
             if word not in found:
@@ -548,6 +702,14 @@ def _subject_problems(text: str, ctx: CheckContext, numbers: set[str]) -> list[s
         problems.append(f"says '{m.group(0)}'")
     if _QUESTION_RE.match(text) and not text.endswith("?"):
         problems.append("is a question without '?'")
+    problems += customer_number_problems(text, ctx.fact_text)
+    for year in sorted(
+        set(_YEAR_RE.findall(text)) & set(_YEAR_RE.findall(ctx.fact_text))
+    ):
+        problems.append(f"has the year {year} from the fact")
+    problems += [
+        f"names '{p}', not their buyers" for p in own_industry_buyers(text, ctx)
+    ]
     return problems
 
 
@@ -560,8 +722,17 @@ def _runs(text: str) -> set[tuple[str, ...]]:
     return runs
 
 
+def _stem(word: str) -> str:
+    if word in _SAME:
+        return _SAME[word][:5]
+    for suffix in _SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: -len(suffix)][:5]
+    return word[:5]
+
+
 def _stems(text: str) -> set[str]:
-    return {_SAME.get(w, w)[:5] for w in significant_tokens(text)}
+    return {_stem(w) for w in significant_tokens(text)}
 
 
 def _specific(text: str) -> set[str]:
@@ -577,6 +748,23 @@ def own_industry_words(industry: str) -> tuple[str, ...]:
     return tuple(sorted(w for w in significant_tokens(industry) if len(w) >= 3))
 
 
+def own_industry_buyers(text: str, ctx: CheckContext) -> list[str]:
+    """ "<their own industry> buyers" (a software maker's "software buyers"),
+    unless the website says it."""
+    if not ctx.own_industry or not ctx.evidence:  # writer drafts only
+        return []
+    own = re.compile(
+        rf"\b({'|'.join(map(re.escape, ctx.own_industry))})\s+"
+        r"(buyers?|customers?|clients?)\b",
+        re.IGNORECASE,
+    )
+    return [
+        m.group(0)
+        for m in own.finditer(text)
+        if m.group(0).lower() not in ctx.evidence.lower()
+    ]
+
+
 def buyer_problems(draft: Draft, ctx: CheckContext) -> list[tuple[str, str]]:
     """A writer draft must be about who buys from THIS company (hard)."""
     out: list[tuple[str, str]] = []
@@ -589,22 +777,11 @@ def buyer_problems(draft: Draft, ctx: CheckContext) -> list[tuple[str, str]]:
                 "from THE_FACT or BUYER_FACT.",
             )
         )
-    if ctx.own_industry:
-        own = re.compile(
-            rf"\b({'|'.join(map(re.escape, ctx.own_industry))})\s+"
-            r"(buyers?|customers?|clients?)\b",
-            re.IGNORECASE,
-        )
-        text = "\n".join(
-            [buyers, *(s["text"] for s in draft.subjects), *draft.paragraphs]
-        )
-        for m in own.finditer(text):
-            if m.group(0).lower() not in ctx.evidence.lower():
-                detail = (
-                    f"'{m.group(0)}' are not their buyers: write about their_buyers."
-                )
-                if ("own_industry_buyers", detail) not in out:
-                    out.append(("own_industry_buyers", detail))
+    # Subjects are checked one by one in check_draft: a bad one is only skipped.
+    for phrase in own_industry_buyers("\n".join([buyers, *draft.paragraphs]), ctx):
+        detail = f"'{phrase}' are not their buyers: write about their_buyers."
+        if ("own_industry_buyers", detail) not in out:
+            out.append(("own_industry_buyers", detail))
     quoted = _quoted("\n".join(draft.paragraphs))
     if quoted and not any(_specific(q) & _specific(buyers) for q in quoted):
         out.append(
@@ -684,6 +861,14 @@ def hard_problems(
     if extract_urls(text) or re.search(r"https?://|www\.", text):
         flag("link_in_body", "Do not write a link: code adds it.")
 
+    for detail in speaker_problems(text, f"{ctx.evidence}\n{ctx.fact_text}"):
+        flag("wrong_speaker", detail)
+    for detail in customer_number_problems(text, ctx.fact_text):
+        flag("customer_number", detail)
+    for q in _searches(content, ctx.product_name):
+        for detail in search_problems(q):
+            flag("search_shape", detail)
+
     # The example search: [role at] company type + place + size, nothing else.
     for q in quoted:
         if m := _SEARCH_INTENT_RE.search(q):
@@ -698,8 +883,23 @@ def hard_problems(
                 f"The example search needs a place other than {ctx.city}.",
             )
 
-    # A follow-up adds a new point: never the previous question or search.
+    # A follow-up adds a new point: never the previous question, search, opening
+    # (the fact restated) or most of its text.
     if ctx.previous_body:
+        if containment(
+            word_shingles(text), word_shingles(ctx.previous_body)
+        ) >= TEXT_SIMILAR or (
+            opening_of(content)
+            and containment(
+                word_shingles(opening_of(content)),
+                word_shingles(opening_of(ctx.previous_body.split("\n"))),
+            )
+            >= TEXT_SIMILAR
+        ):
+            flag(
+                "repeats_previous_point",
+                "Make a new point, not the one in the previous email.",
+            )
         before = _last_question(ctx.previous_body)
         if before and (
             containment(word_shingles(_last_question(text)), word_shingles(before))
@@ -732,8 +932,6 @@ def check_draft(draft: Draft, ctx: CheckContext) -> Check:
     soft: list[str] = []
     content = list(draft.paragraphs)
     text = "\n".join(content)
-    if any(not _SEARCH_PLACE_RE.search(q) for q in _quoted(text)):
-        soft.append("search_no_place")
 
     words = len(text.split())
     if words < ctx.min_words:
@@ -825,6 +1023,27 @@ def check_draft(draft: Draft, ctx: CheckContext) -> Check:
     )
 
 
+def pick_thin(emails: Sequence[Any], persona: str, ctx: CheckContext) -> Any:
+    """The persona's approved email used least in the workspace's recent emails
+    (by subject or opening), never the one the previous email was; ties go to
+    the first listed. So one batch does not send the same email to everyone."""
+    previous = _norm(ctx.previous_body or "")
+
+    def rank(item: tuple[int, Any]) -> tuple[bool, int, int]:
+        i, e = item
+        subject = _norm(e.subject)
+        opening = _norm(opening_of(e.body.split("\n")))
+        uses = sum(
+            1
+            for r in ctx.recent
+            if _norm(r.subject) == subject or (opening and _norm(r.opening) == opening)
+        )
+        return (bool(opening) and opening in previous, uses, i)
+
+    mine = [(i, e) for i, e in enumerate(emails) if persona in e.personas]
+    return min(mine, key=rank)[1] if mine else None
+
+
 class EngineV2:
     def __init__(
         self,
@@ -880,6 +1099,13 @@ class EngineV2:
         company = str(variables.get("company") or "").strip()
         first_name = str(variables.get("first_name") or "").strip()
         pack = pack_from_research(company, research, self._today())
+        # Their site's "we supply" becomes "<Company> supplies" before the writer.
+        pack = replace(
+            pack,
+            facts=tuple(
+                replace(f, text=third_person(f.text, company)) for f in pack.facts
+            ),
+        )
         lead = build_context(variables, min_facts=0)
         persona = persona_of(str(variables.get("title") or ""))
         spend = _Spend()
@@ -936,7 +1162,12 @@ class EngineV2:
             sample_offer=product.sample_list_offer,
             examples=tuple(product.style_examples),
             previous_body=previous.body_text if previous else None,
-            subject_fixed=inputs.thread_subject,
+            # A follow-up keeps the thread's subject, threaded or not.
+            subject_fixed=inputs.thread_subject
+            or (
+                _REPLY_PREFIX_RE.sub("", previous.subject).strip() if previous else None
+            )
+            or None,
             recent=inputs.recent,
             min_words=self._body_words[0],
             max_words=self._body_words[1],
@@ -1074,7 +1305,7 @@ class EngineV2:
             ),
             render_preheader(inputs.reference_preheader, variables),
         )
-        subject = inputs.thread_subject or check.subject
+        subject = check.subject
         facts_used = (
             (Fact(id=fact.id, source="WEBSITE", text=fact.text),) if fact else ()
         )
@@ -1230,7 +1461,7 @@ class EngineV2:
     ) -> tuple[Draft, Check] | None:
         """No website fact: no AI. The project's approved email for the persona,
         checked like every draft (a follow-up repeating it falls back)."""
-        email = next((e for e in product.thin_emails if persona in e.personas), None)
+        email = pick_thin(product.thin_emails, persona, ctx)
         tags["thin"] = "approved" if email else "none"
         tags["rewrites"] = 0
         if email is None:
