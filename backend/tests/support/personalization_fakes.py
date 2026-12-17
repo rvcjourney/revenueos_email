@@ -328,6 +328,7 @@ class FakeRepo:
             "email_preheader": s.step["email_preheader"],
             "email_same_thread": s.step.get("email_same_thread", False),
             "parent_subject": s.message.get("parent_subject"),
+            "sender_name": s.message.get("sender_name"),
             "step_position": s.step["position"],
             "step_version": s.step.get("version", 1),
             "personalization_config": s.config,

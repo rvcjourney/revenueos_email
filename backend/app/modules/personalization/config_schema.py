@@ -27,6 +27,11 @@ from app.modules.personalization.brand_kit import (
 from app.modules.personalization.version import prompt_version_for
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# A sign-off is plain text: no markup, no link, no web or email address.
+_NOT_PLAIN_RE = re.compile(
+    r"[<>]|&[#\w]+;|https?://|www\.|@|\b[\w-]+\.(com|in|io|co|net|org|ai|app)\b",
+    re.IGNORECASE,
+)
 
 Phrase = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -159,6 +164,10 @@ class ProductData(BaseModel):
     # THIN evidence: approved emails by persona (E2c), several per persona; the
     # least used recently in the workspace is sent (E2d).
     thin_emails: list[ThinEmail] = Field(default_factory=list, max_length=12)
+    # Added by code after the link line of every v2 email (written, thin,
+    # follow-up, fallback); empty = "Regards,\n<sender display name>". Line breaks
+    # allowed; plain text only.
+    sign_off: str = Field(default="", max_length=200)
 
     @field_validator("signup_url")
     @classmethod
@@ -171,6 +180,14 @@ class ProductData(BaseModel):
     @classmethod
     def _text(cls, value: str) -> str:
         return _clean(value)
+
+    @field_validator("sign_off")
+    @classmethod
+    def _sign_off(cls, value: str) -> str:
+        value = "\n".join(line.strip() for line in _clean(value).splitlines())
+        if _NOT_PLAIN_RE.search(value):
+            raise ValueError("sign_off must be plain text: no HTML, links or addresses")
+        return value.strip()
 
     @field_validator(
         "facts", "approved_claims", "forbidden_claims", "deliverables", "style_examples"

@@ -79,6 +79,8 @@ class GenerationInputs:
     campaign_id: UUID | None = None
     allow_rewrite: bool = True
     recent: tuple[RecentEmail, ...] = ()
+    # The assigned mailbox's display name: v2's default sign-off (E2d).
+    sender_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -287,8 +289,14 @@ class PersonalizationService:
         """The reference email with ordinary variable substitution, as a FALLBACK
         outcome. One construction for both callers (AGENTS.md: reuse authoritative
         logic): the thin-context path below, and the attempts-exhausted path in the
-        runner."""
-        subject, body, digest = self.render_reference(inputs)
+        runner. A v2 campaign's reference keeps the thread's subject and gets the
+        sign-off (engine_v2.v2_reference)."""
+        if inputs.objective.engine == "v2":
+            from app.modules.personalization.engine_v2 import v2_reference
+
+            subject, body, digest = v2_reference(self, inputs)
+        else:
+            subject, body, digest = self.render_reference(inputs)
         return AttemptOutcome(
             kind="FALLBACK",
             subject=subject,

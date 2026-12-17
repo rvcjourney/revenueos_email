@@ -397,6 +397,7 @@ class GenerationRunner:
             # From the budget's warning share on, no optional rewrite (v2).
             allow_rewrite=item.budget == "OK",
             recent=self._recent_emails(workspace_id) if config.engine == "v2" else (),
+            sender_name=str(work.get("sender_name") or ""),
         )
         if item.budget == "OVER":
             # Monthly budget reached: no model call; the approved reference is sent.

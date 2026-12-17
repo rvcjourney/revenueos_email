@@ -35,6 +35,7 @@ from app.modules.personalization.engine_v2 import (
     pick_buyer_fact,
     pick_fact,
     recent_from,
+    strip_sign_off,
     third_person,
     tidy,
 )
@@ -63,6 +64,8 @@ OBJECTIVE = PRODUCT["objective"]
 EXAMPLES = OBJECTIVE["product"]["style_examples"]
 THIN_EMAILS = OBJECTIVE["product"]["thin_emails"]
 LINK_LINE = "Try it free, no card needed: https://signup.example.com/quickicp"
+# No sign_off in the fixture and no mailbox name in _inputs: "Regards," + product.
+SIGN_OFF = "Regards,\nQuickICP"
 WS = uuid.UUID("00000000-0000-4000-8000-0000000000aa")
 CAMPAIGN = uuid.UUID("00000000-0000-4000-8000-0000000000bb")
 SITE = "https://shaktiforgings.in/"
@@ -832,6 +835,7 @@ def test_the_runner_sends_a_v2_email_and_stores_its_tags() -> None:
     store = FakeStore(clock)
     store.config = _config().canonical()
     store.enrollment["frozen_variables"] = PERSON
+    store.message["sender_name"] = "Naitik Shah"  # the assigned mailbox's name
     model = ScriptedModel()
     recent_calls = []
 
@@ -869,6 +873,8 @@ def test_the_runner_sends_a_v2_email_and_stores_its_tags() -> None:
     assert store.tokens["cost"] == g["tags"]["cost_micros"]
     assert len(recent_calls) == 1
     assert _prospect_of(model)["avoid_subjects"] == ["Old subject here"]
+    # E2e: no sign_off in the product data -> "Regards," + the mailbox's name.
+    assert store.message["body"].endswith("<p>Regards,<br>Naitik Shah</p>")
 
 
 # -- the dry run ----------------------------------------------------------------
@@ -1079,12 +1085,14 @@ def test_5_link_line_wording_comes_from_project_data() -> None:
     model = ScriptedModel()
     outcome = _service(model).attempt(_inputs())
     text = dry_run.html_to_text(outcome.body_html)
-    assert text.rstrip().endswith(LINK_LINE)
+    assert text.rstrip().endswith(f"{LINK_LINE}\n\n{SIGN_OFF}")
     assert "link" not in WRITER_SCHEMA["schema"]["properties"]
     other = _config(link_text="Start free:")
     outcome = _service(ScriptedModel()).attempt(_inputs(objective=other))
     text = dry_run.html_to_text(outcome.body_html)
-    assert text.rstrip().endswith("Start free: https://signup.example.com/quickicp")
+    assert text.rstrip().endswith(
+        f"Start free: https://signup.example.com/quickicp\n\n{SIGN_OFF}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1128,7 +1136,8 @@ def test_6_thin_evidence_sends_the_approved_email_with_no_ai(
     assert outcome.tags["persona"] == persona and outcome.tags["thin"] == "approved"
     assert outcome.facts_used == () and outcome.tags["angle"] == "thin-persona"
     text = dry_run.html_to_text(outcome.body_html)
-    assert text.startswith("Hi Rohit,") and text.rstrip().endswith(LINK_LINE)
+    assert text.startswith("Hi Rohit,")
+    assert text.rstrip().endswith(f"{LINK_LINE}\n\n{SIGN_OFF}")
 
 
 def test_6_the_seven_thin_emails_pass_every_hard_check() -> None:
@@ -1405,3 +1414,156 @@ def test_d7_several_thin_emails_per_persona_least_used_first() -> None:
     assert "If your biggest customer" not in out.body_html  # the body is email A
     assert "one or two customers bring" in out.body_html
     assert len(ProductData.model_validate(OBJECTIVE["product"]).thin_emails) == 7
+
+
+# -- E2e: the sign-off ---------------------------------------------------------
+
+SIGNED = "Best regards,\nNaitik\nQuickICP"
+
+
+def _text_of(outcome) -> str:
+    return dry_run.html_to_text(outcome.body_html).rstrip()
+
+
+def test_e1_sign_off_follows_the_link_line_in_every_v2_email() -> None:
+    signed = _config(sign_off=SIGNED)
+    end = f"{LINK_LINE}\n\n{SIGNED}"
+    written = _service(ScriptedModel()).attempt(_inputs(objective=signed))
+    assert written.kind == "GENERATED" and _text_of(written).endswith(end)
+    assert "<p>Best regards,<br>Naitik<br>QuickICP</p>" in written.body_html
+    thin = _service(ScriptedModel(), research=SiteResearch(text="")).attempt(
+        _inputs(objective=signed)
+    )
+    assert thin.tags["thin"] == "approved" and _text_of(thin).endswith(end)
+    prev = PreviousEmail("Earlier", "Hi Rohit, an older email.", "x", (), (), 3)
+    follow = _service(ScriptedModel(email_v2=[_new_point])).attempt(
+        _inputs(objective=signed, step_position=2, previous=prev)
+    )
+    assert follow.kind == "GENERATED" and _text_of(follow).endswith(end)
+    assert "sign-off" in WRITER_SYSTEM_PROMPT  # the writer is told code adds it
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ["Best regards,", "Naitik"],
+        ["Thanks,\nNaitik Shah"],
+        ["Regards"],
+        ["Cheers, Naitik"],
+    ],
+)
+def test_e1_a_sign_off_written_by_the_model_is_removed(tail: list[str]) -> None:
+    def signed_draft(prospect):
+        data = good_draft(prospect)
+        data["body"] += tail
+        return json.dumps(data)
+
+    model = ScriptedModel(email_v2=[signed_draft])
+    outcome = _service(model).attempt(_inputs(objective=_config(sign_off="Naitik")))
+    assert outcome.kind == "GENERATED" and outcome.tags["rewrites"] == 0
+    text = _text_of(outcome)
+    assert text.endswith(f"{LINK_LINE}\n\nNaitik") and text.count("Naitik") == 1
+    # A question that starts like a closing is the ask, not a sign-off.
+    assert strip_sign_off(("Thanks for reading. Which city is next?",)) == (
+        "Thanks for reading. Which city is next?",
+    )
+
+
+def test_e1_an_approved_thin_email_with_its_own_sign_off_gets_one() -> None:
+    thin = [{**THIN_EMAILS[0], "body": THIN_EMAILS[0]["body"] + "\nRegards,\nOm"}]
+    outcome = _service(ScriptedModel(), research=SiteResearch(text="")).attempt(
+        _inputs(
+            frozen_variables={**PERSON, "title": "Managing Director"},
+            objective=_config(thin_emails=thin, sign_off=SIGNED),
+        )
+    )
+    text = _text_of(outcome)
+    assert text.endswith(SIGNED) and "Om" not in text.split(LINK_LINE)[0][-20:]
+    assert text.count("regards") + text.count("Regards") == 1
+
+
+def test_e1_sign_off_is_plain_text_up_to_200_characters() -> None:
+    product = OBJECTIVE["product"]
+    ok = ProductData.model_validate({**product, "sign_off": " Regards, \n Naitik "})
+    assert ok.sign_off == "Regards,\nNaitik"
+    assert ProductData.model_validate(product).sign_off == ""
+    for bad in (
+        "<b>Naitik</b>",
+        "Regards,<br>Naitik",
+        "Naitik &amp; team",
+        "Naitik\nhttps://quickicp.example",
+        "Naitik\nwww.quickicp.in",
+        "Naitik\nquickicp.com",
+        "Naitik\nnaitik@quickicp.in",
+        "x" * 201,
+    ):
+        with pytest.raises(ValueError):
+            ProductData.model_validate({**product, "sign_off": bad})
+
+
+def test_e2_empty_sign_off_is_regards_and_the_sender_name() -> None:
+    outcome = _service(ScriptedModel()).attempt(_inputs(sender_name="Naitik Shah"))
+    assert _text_of(outcome).endswith(f"{LINK_LINE}\n\nRegards,\nNaitik Shah")
+    no_name = _service(ScriptedModel()).attempt(_inputs())
+    assert _text_of(no_name).endswith(SIGN_OFF)  # never without a sign-off
+
+
+def test_e3_the_reference_fallback_gets_one_sign_off_never_two() -> None:
+    bad = ScriptedModel(email_v2=[_bad, _bad])
+    plain = _service(bad).attempt(_inputs(sender_name="Naitik Shah"))
+    assert plain.kind == "FALLBACK"
+    assert _text_of(plain).endswith(
+        "Is list building taking selling time in your "
+        "team too?\n\nRegards,\nNaitik Shah"
+    )
+    signed_ref = PRODUCT["reference_body_html"] + "<p>Warm regards,<br>Naitik</p>"
+    again = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+        _inputs(reference_body_html=signed_ref, sender_name="Naitik Shah")
+    )
+    text = _text_of(again)
+    assert again.kind == "FALLBACK" and text.endswith("Warm regards,\nNaitik")
+    assert "Regards,\nNaitik Shah" not in text
+    # Also the budget and attempts-exhausted paths of the runner (one function).
+    service = _service(ScriptedModel())
+    assert _text_of(service.reference_fallback(_inputs())).endswith(SIGN_OFF)
+    # v1 references are untouched.
+    v1 = PersonalizationConfig.model_validate(
+        {k: v for k, v in OBJECTIVE.items() if k != "product"}
+    )
+    v1_ref = service.reference_fallback(_inputs(objective=v1))
+    assert "Regards" not in v1_ref.body_html
+
+
+def test_e5_a_follow_up_that_falls_back_keeps_the_thread_subject() -> None:
+    for prev_subject in (
+        "Which tractor makers buy next?",
+        "Re: Which tractor makers buy next?",
+    ):
+        prev = PreviousEmail(prev_subject, "Hi Rohit, an older email.", "x", (), (), 3)
+        outcome = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+            _inputs(step_position=2, previous=prev)
+        )
+        assert outcome.kind == "FALLBACK"
+        assert outcome.subject == "Which tractor makers buy next?"
+    threaded = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+        _inputs(step_position=2, previous=prev, thread_subject="Re: Which tractor")
+    )
+    assert threaded.subject == "Re: Which tractor"
+    first = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(_inputs())
+    assert first.subject == PRODUCT["reference_subject"]
+
+
+def test_e6_the_dry_run_prints_the_sign_off_as_sent() -> None:
+    printed: list[str] = []
+    product = json.loads(json.dumps(PRODUCT))
+    product["objective"]["product"]["sign_off"] = SIGNED
+    rows = dry_run.run_v2(
+        PROSPECTS[:1],
+        product,
+        model=ScriptedModel(),
+        engine=_engine(),
+        max_rs=100,
+        echo=printed.append,
+    )
+    assert f"{LINK_LINE}\n\n{SIGNED}\n\n--\n" in rows[0]["sent"]
+    assert "  > Best regards,\n  > Naitik\n  > QuickICP" in printed[0]

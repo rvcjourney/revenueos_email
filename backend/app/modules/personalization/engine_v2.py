@@ -60,6 +60,7 @@ from app.modules.personalization.text_utils import (
     containment,
     extract_numbers,
     extract_urls,
+    html_to_text,
     significant_tokens,
     word_shingles,
 )
@@ -67,6 +68,7 @@ from app.modules.personalization.validator import _UNSAFE_RE, assemble_body_html
 from app.modules.personalization.version import (
     ENGINE_V2_PROMPT_VERSION,
     GENERATED_RENDERER_VERSION,
+    STANDARD_RENDERER_VERSION,
 )
 from app.modules.templates.rendering import inject_preheader, render_preheader
 from app.modules.templates.sanitizer import sanitize_email_html
@@ -245,6 +247,12 @@ _PLACEHOLDER_RE = re.compile(
 )
 _REPLY_PREFIX_RE = re.compile(r"^\s*(re|fwd?)\s*:", re.IGNORECASE)
 _GREETING_RE = re.compile(r"^(hi|hello|dear)\b[^\n]{0,60}$", re.IGNORECASE)
+# A closing line ("Best regards,", "Thanks, Rohit"): code adds the sign-off.
+_CLOSING_RE = re.compile(
+    r"^(best|warm|kind|warmest)?\s*(regards|thanks|thank you|many thanks|cheers|"
+    r"sincerely|yours (truly|sincerely)|best wishes)\b[,.!]?[^\n?]{0,40}$",
+    re.IGNORECASE,
+)
 # Capitalised words any email may use (not company or person names).
 _COMMON_NAMES = frozenset(
     "i india indian english hindi excel whatsapp google linkedin january february "
@@ -564,7 +572,79 @@ def _paragraphs(raw: object) -> tuple[str, ...]:
     # The greeting is added by code; drop one the model wrote anyway.
     if paragraphs and _GREETING_RE.match(paragraphs[0]):
         paragraphs = paragraphs[1:]
-    return tuple(paragraphs)
+    return strip_sign_off(paragraphs)
+
+
+def strip_sign_off(paragraphs: Sequence[str]) -> tuple[str, ...]:
+    """Without a sign-off the model (or an approved email) wrote: a closing line
+    at the end, with or without a short name line after it."""
+    out = list(paragraphs)
+    for _ in range(2):
+        if not out:
+            break
+        last = out[-1].strip()
+        if _CLOSING_RE.match(last.split("\n")[0].strip()):
+            out.pop()
+        elif (
+            len(out) >= 2
+            and _CLOSING_RE.match(out[-2].strip().split("\n")[-1].strip())
+            and len(last.split()) <= 5
+            and "?" not in last
+        ):
+            out[-2:] = []
+        else:
+            break
+    return tuple(out)
+
+
+def sign_off_text(product: Any, sender_name: str) -> str:
+    """The project's sign_off, else "Regards," and the sender's display name (or
+    the product name when the mailbox has none): never empty."""
+    own = (getattr(product, "sign_off", "") or "").strip()
+    if own:
+        return own
+    name = sender_name.strip() or (getattr(product, "name", "") or "").strip()
+    return f"Regards,\n{name}" if name else "Regards,"
+
+
+def has_sign_off(text: str, sign_off: str) -> bool:
+    """The text already ends with a sign-off (its own closing or this one)."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()][-4:]
+    first = sign_off.split("\n")[0].strip().lower()
+    return any(_CLOSING_RE.match(line) or line.lower() == first for line in lines)
+
+
+def thread_subject_of(inputs: GenerationInputs) -> str | None:
+    """A follow-up's subject: the thread's, threaded or not ("Re:" stripped when
+    not threaded); None for a first email."""
+    if inputs.thread_subject:
+        return inputs.thread_subject
+    previous = inputs.previous
+    if previous is None or not previous.subject:
+        return None
+    return re.sub(r"^(\s*(re|fwd?)\s*:\s*)+", "", previous.subject, flags=re.I) or None
+
+
+def v2_reference(
+    service: PersonalizationService, inputs: GenerationInputs
+) -> tuple[str, str, str]:
+    """(subject, body, digest) of the reference email in a v2 campaign: the
+    thread's subject on a follow-up, and the sign-off unless the reference
+    already ends with one (never two)."""
+    subject, body, _ = service.render_reference(
+        replace(inputs, thread_subject=thread_subject_of(inputs))
+    )
+    sign_off = sign_off_text(inputs.objective.product, inputs.sender_name)
+    if not has_sign_off(html_to_text(body), sign_off):
+        block = assemble_body_html((sign_off,), frozenset())
+        # shortcut: a branded HTML reference gets it before </body>, outside its
+        # content table; fine while v2 campaigns are TEXT.
+        if "</body>" in body:
+            body = body.replace("</body>", f"{block}</body>", 1)
+        else:
+            body += block
+    digest = compute_content_digest(subject, body, STANDARD_RENDERER_VERSION)
+    return subject, body, digest
 
 
 def parse_draft(content: object) -> Draft:
@@ -1163,11 +1243,7 @@ class EngineV2:
             examples=tuple(product.style_examples),
             previous_body=previous.body_text if previous else None,
             # A follow-up keeps the thread's subject, threaded or not.
-            subject_fixed=inputs.thread_subject
-            or (
-                _REPLY_PREFIX_RE.sub("", previous.subject).strip() if previous else None
-            )
-            or None,
+            subject_fixed=thread_subject_of(inputs),
             recent=inputs.recent,
             min_words=self._body_words[0],
             max_words=self._body_words[1],
@@ -1282,7 +1358,9 @@ class EngineV2:
             if link_allowed and product.signup_url
             else []
         )
-        paragraphs = (greeting(first_name), *draft.paragraphs, *link_line)
+        # Code adds the sign-off last; the writer never writes one.
+        sign_off = sign_off_text(product, inputs.sender_name)
+        paragraphs = (greeting(first_name), *draft.paragraphs, *link_line, sign_off)
         body_text = "\n".join(paragraphs)
         output_digest = hashlib.sha256(
             f"{check.subject}\x00{body_text}".encode()
