@@ -54,11 +54,13 @@ _FLUFF_RE = re.compile(
 _TYPES: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
     (
         "GROWTH",
-        "change now: hiring, expansion, news",
+        "change now: hiring, expansion, a new unit or range",
         4,
+        # Only a change: never "certified", ISO or awards (a claim, not growth).
         re.compile(
-            r"hiring|careers|openings|expan\w*|new (plant|facility|office|branch|unit)|"
-            r"launch\w*|inaugurat\w*|award\w*|certified|\biso \d",
+            r"hiring|careers|openings|expan\w*|"
+            r"new (plant|facility|office|branch|unit|range|product line|series)|"
+            r"launch\w*|inaugurat\w*",
             re.IGNORECASE,
         ),
     ),
@@ -105,6 +107,95 @@ _TYPES: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
         ),
     ),
 )
+# A postal address: a PIN code or two address words. An address alone says
+# nothing a salesperson can use, so it is never a fact (and never REACH).
+_PIN_RE = re.compile(r"\b\d{3}\s?\d{3}\b")
+_ADDRESS_RE = re.compile(
+    r"\b(plot|road|rd|street|lane|marg|nagar|sector|phase|floor|gidc|midc|estate|"
+    r"industrial area|opp|near|behind|survey no|shed no|tel|phone|e-?mail)\b",
+    re.IGNORECASE,
+)
+# Capitalised words that name no product, place or customer (generic headings).
+_GENERIC_CAPS = frozenset(
+    "technical support team solutions quality services service products product "
+    "engineering customer customers client clients innovation excellence company "
+    "industries industry systems our we you your the and india indian expert "
+    "experts expertise professional certified trained about home contact welcome "
+    "mission vision values why us".split()
+)
+# A specific customer type: a qualifying word before a buyer noun ("tractor
+# makers", "pharma companies", "OEMs"); never only "customers" or "businesses".
+_CUSTOMER_TYPE_RE = re.compile(
+    r"\b([a-z][a-z-]{2,})\s+(makers|manufacturers|companies|firms|brands|plants|"
+    r"mills|units|industr(?:y|ies)|sectors?|builders|contractors|hospitals|"
+    r"retailers|dealers|distributors|exporters|shops|oems?)\b|\boems?\b",
+    re.IGNORECASE,
+)
+_VAGUE_QUALIFIERS = frozenset(
+    "all many various other different leading top our your their its small large "
+    "big major global local new existing potential the and of for to with".split()
+)
+# A named product line: a make/supply verb and an object that is not generic
+# ("makes tractors and railway parts", not "provides quality solutions").
+_PRODUCT_RE = re.compile(
+    r"\b(?:makes?|manufactur(?:es?|ing)|produc(?:es?|ing)|builds?|suppl(?:y|ies)|"
+    r"exports?|launch(?:es|ing)?|designs?(?: and builds?)?)\s+"
+    r"((?:[\w-]+[\s,]+){0,3}[\w-]+)",
+    re.IGNORECASE,
+)
+_GENERIC_OBJECT = frozenset(
+    "solutions solution services service products product systems system quality "
+    "range wide variety innovative customized custom best high premium world class "
+    "ideas idea reality value values all kinds of and a an the to for in with our "
+    "your their it them everything certified trained technical support team help "
+    "helps transform development expertise experience excellence".split()
+)
+_SENTENCE_START_RE = re.compile(r"(?:^|[.!?:;]\s+)([A-Za-z][\w&-]*)")
+
+
+def is_address(text: str) -> bool:
+    return bool(_PIN_RE.search(text)) or len(_ADDRESS_RE.findall(text)) >= 2
+
+
+def is_concrete(text: str, company: str = "") -> bool:
+    """A lead fact needs something concrete: a number, a named product or place
+    (a make/supply verb with a non-generic object; a capitalised word that is
+    not a sentence's first word, a Title Case heading, a generic word or the
+    company's own name), or a specific customer type. Marketing lines have
+    none of these."""
+    if re.search(r"\d", text):
+        return True
+    for m in _CUSTOMER_TYPE_RE.finditer(text):
+        if (
+            m.group(1) is None
+            or m.group(1).lower() not in _VAGUE_QUALIFIERS | _GENERIC_CAPS
+        ):
+            return True
+    for m in _PRODUCT_RE.finditer(text):
+        # A capitalised verb only starts a sentence ("Design" in a name is no verb).
+        if (
+            m.group(0)[0].isupper()
+            and m.start()
+            and not re.search(r"[.!?:;]\s*$", text[: m.start()])
+        ):
+            continue
+        if set(re.findall(r"[a-z-]+", m.group(1).lower())) - _GENERIC_OBJECT:
+            return True
+    words = re.findall(r"[A-Za-z][\w&-]*", text)
+    long_words = [w for w in words if len(w) > 3]
+    if long_words and sum(w[0].isupper() for w in long_words) / len(long_words) >= 0.6:
+        return False  # a Title Case heading: its capitals prove nothing
+    firsts = {m.group(1) for m in _SENTENCE_START_RE.finditer(text)}
+    own = set(re.findall(r"[a-z0-9]+", company.lower()))
+    return any(
+        w[0].isupper()
+        and w not in firsts
+        and w.lower() not in _GENERIC_CAPS
+        and w.lower() not in own
+        for w in words
+    )
+
+
 # Words that say nothing about which firm a name or domain is (legal forms and the
 # like; not a product list).
 _NAME_FILLER = frozenset(
@@ -176,10 +267,13 @@ def site_match(company: str, site_url: str, head_text: str) -> str:
     return "MISMATCH"
 
 
-def score_line(text: str) -> tuple[str, str, int] | None:
+def score_line(text: str, company: str = "") -> tuple[str, str, int] | None:
     """(type, commercial use, score) of a cleaned line; None if it says nothing a
-    salesperson could use (boilerplate, no type, or fluff with nothing concrete)."""
-    if _BOILERPLATE_RE.search(text):
+    salesperson could use (boilerplate, an address, no type, nothing concrete,
+    or fluff with nothing concrete)."""
+    if _BOILERPLATE_RE.search(text) or is_address(text):
+        return None
+    if not is_concrete(text, company):
         return None
     # The line's most useful type (the highest weight among those it matches).
     match = next(((k, u, w) for k, u, w, p in _TYPES if p.search(text)), None)
@@ -295,7 +389,7 @@ def pack_from_lines(
             dropped["duplicate"] += 1
             continue
         seen.add(text.lower())
-        rated = score_line(text)
+        rated = score_line(text, company)
         if rated is None:
             dropped["not_useful"] += 1
             continue

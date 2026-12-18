@@ -282,9 +282,15 @@ def run_v2(
         body_text = html_to_text(outcome.body_html)
         if outcome.kind == "GENERATED":
             recent.insert(0, recent_from(outcome.subject, body_text))
+            why = tags.get("approved_why")
             row["path"] = (
                 "approved thin email"
-                if tags.get("thin") == "approved"
+                if why == "thin"
+                else "approved follow-up"
+                if why == "follow_up"
+                else "approved email, draft rejected: "
+                + ",".join(tags.get("rejected_draft_codes") or [])
+                if why == "draft_rejected"
                 else "written after 1 rewrite"
                 if tags.get("rewrites")
                 else "written"
@@ -363,6 +369,14 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "emails": len(done),
         "written": written,  # approved thin emails included
         "approved_thin": sum(1 for r in done if r.get("path") == "approved thin email"),
+        "approved_follow_up": sum(
+            1 for r in done if r.get("path") == "approved follow-up"
+        ),
+        "approved_after_rejected_draft": sum(
+            1
+            for r in done
+            if str(r.get("path", "")).startswith("approved email, draft")
+        ),
         "fallback": len(done) - written,
         "total_rs": round(total, 6),
         "rs_per_email": round(total / len(done), 6) if done else 0,

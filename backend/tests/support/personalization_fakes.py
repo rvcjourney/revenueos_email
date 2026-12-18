@@ -340,6 +340,9 @@ class FakeRepo:
     def load_previous_email(self, **_: Any) -> dict[str, Any] | None:
         return self.s.previous
 
+    def load_earlier_emails(self, **_: Any) -> list[dict[str, Any]]:
+        return list(getattr(self.s, "earlier", []))
+
     def record_same_thread_unavailable(
         self, *, message_id: Any, reason: str, **_: Any
     ) -> None:

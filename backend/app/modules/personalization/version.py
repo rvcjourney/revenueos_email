@@ -12,10 +12,11 @@ PROMPT_VERSION = "hp-2"
 # The v2 engine (E2b: one code-picked fact and angle, short writer, hard/soft
 # checks, style examples; E2c: their_buyers, a code-added link line, approved
 # THIN emails instead of AI variants; E2d: speaker, search shape, thread
-# subject, several THIN emails per persona). A campaign
+# subject, several THIN emails per persona; E2e: approved follow-ups, concrete
+# lead facts, no preheader). A campaign
 # runs it only when its stored objective says `"engine": "v2"`, so the version
 # is part of that campaign's approval digest and v1 approvals stay as they are.
-ENGINE_V2_PROMPT_VERSION = "e2-4"
+ENGINE_V2_PROMPT_VERSION = "e2-5"
 
 
 def prompt_version_for(config: object) -> str:

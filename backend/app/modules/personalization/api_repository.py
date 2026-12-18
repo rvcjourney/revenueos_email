@@ -83,7 +83,7 @@ class PersonalizationApiRepository:
                     SELECT p.id, p.audience_member_id, p.lead_id, p.step_id,
                            p.config_digest, p.state, p.subject, p.body_html, p.facts,
                            p.research_summary, p.fallback_used, p.failure_codes,
-                           p.created_at, p.expires_at,
+                           p.tags, p.created_at, p.expires_at,
                            ss.position AS step_position,
                            am.frozen_variables
                     FROM personalization_previews p

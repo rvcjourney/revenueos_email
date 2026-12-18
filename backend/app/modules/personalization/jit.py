@@ -43,7 +43,7 @@ from app.modules.personalization.cost import (
     monthly_budget_rs,
     rupees,
 )
-from app.modules.personalization.engine_v2 import recent_from
+from app.modules.personalization.engine_v2 import NO_APPROVED_LEFT, recent_from
 from app.modules.personalization.ports import (
     MalformedOutput,
     ModelError,
@@ -130,6 +130,8 @@ class _Item:
     retry_codes: tuple[str, ...]
     work: Mapping[str, Any]
     previous: PreviousEmail | None
+    # Engine v2: every earlier email of this person in this campaign.
+    earlier: tuple[tuple[str | None, str], ...] = ()
     # Same-thread follow-up (ADR-0021): the subject it takes, or why it can't.
     thread_subject: str | None = None
     thread_unavailable: str | None = None
@@ -273,6 +275,7 @@ class GenerationRunner:
                     workspace_id=workspace_id, generation_id=generation_id
                 )
                 previous = self._load_previous(repo, workspace_id, work, now)
+                earlier = self._load_earlier(repo, workspace_id, work)
                 thread_subject, thread_unavailable = _thread_subject(work, previous)
                 items.append(
                     _Item(
@@ -285,6 +288,7 @@ class GenerationRunner:
                         retry_codes=tuple(row["last_failure_codes"] or ()),
                         work=dict(work),
                         previous=previous,
+                        earlier=earlier,
                         thread_subject=thread_subject,
                         thread_unavailable=thread_unavailable,
                         budget=budget,
@@ -353,6 +357,30 @@ class GenerationRunner:
             days_since_sent=days,
         )
 
+    @staticmethod
+    def _load_earlier(
+        repo: Any, workspace_id: UUID, work: Mapping[str, Any]
+    ) -> tuple[tuple[str | None, str], ...]:
+        """(approved email key or None, body text) of this person's earlier
+        emails in the campaign: the same list a preview batch builds."""
+        position = int(work["step_position"])
+        if position <= 1:
+            return ()
+        rows = repo.load_earlier_emails(
+            workspace_id=workspace_id,
+            enrollment_id=UUID(str(work["enrollment_id"])),
+            before_position=position,
+        )
+        return tuple(
+            (
+                (r["tags"] or {}).get("approved_key")
+                if isinstance(r["tags"], Mapping)
+                else None,
+                html_to_text(str(r["content_body_html"] or "")),
+            )
+            for r in rows
+        )
+
     # ------------------------------------------------------------------
     # Model call (no transaction)
     # ------------------------------------------------------------------
@@ -389,6 +417,7 @@ class GenerationRunner:
             reference_preheader=work["email_preheader"],
             step_position=int(work["step_position"]),
             previous=item.previous,
+            earlier=item.earlier,
             retry_codes=item.retry_codes,
             thread_subject=item.thread_subject,
             campaign_id=(
@@ -565,6 +594,11 @@ class GenerationRunner:
     ) -> None:
         code = exc.code
         summary.count_code(code)
+        if code == NO_APPROVED_LEFT:
+            # Every approved email was already written for this person: the
+            # email fails with this code; it is never repeated or retried.
+            self._fail(workspace_id, item, code, [code], summary)
+            return
         if isinstance(exc, ModelPermanentError):
             # Auth/config/billing: retrying cannot help and an operator must act.
             # The job stays PENDING with a long delay and no attempt is burned.

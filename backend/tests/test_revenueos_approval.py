@@ -247,3 +247,83 @@ def test_wrong_key_gives_no_feedback(
         client.post(f"{BASE}/feedback", headers=headers, json=body).status_code == 401
     )
     db.execute.assert_not_called()
+
+
+# -- E2e: the samples say which engine wrote them and each email's own result ---
+
+
+def _batch(tags_by_step: dict[int, dict | None]):
+    from datetime import UTC, datetime
+
+    from app.modules.personalization.schemas import (
+        PreviewBatchOut,
+        PreviewItemOut,
+        PreviewRecipientOut,
+    )
+
+    member = uuid.uuid4()
+    now = datetime.now(UTC)
+    items = [
+        PreviewItemOut(
+            id=uuid.uuid4(),
+            recipient=PreviewRecipientOut(audience_member_id=member, first_name="Amit"),
+            step_id=uuid.uuid4(),
+            step_position=position,
+            state="OK",
+            subject="s",
+            body_html="<p>b</p>",
+            tags=tags,
+        )
+        for position, tags in tags_by_step.items()
+    ]
+    return PreviewBatchOut(
+        batch_id=uuid.uuid4(),
+        config_digest="d" * 64,
+        current_digest="d" * 64,
+        stale=False,
+        created_at=now,
+        expires_at=now,
+        complete=True,
+        all_ok=True,
+        items=items,
+    )
+
+
+@pytest.mark.parametrize("engine", ["v2", None])
+def test_samples_carry_engine_score_and_approved_email(engine) -> None:
+    from app.modules.integrations.revenueos_approval import RevenueOSApprovalService
+
+    service = RevenueOSApprovalService.__new__(RevenueOSApprovalService)
+    service.personalization = MagicMock()
+    service.personalization.latest_batch.return_value = _batch(
+        {
+            1: {
+                "score": 85,
+                "thin": "approved",
+                "approved_why": "draft_rejected",
+                "rejected_draft_codes": ["banned_word", "too_short"],
+                "codes": [],
+            },
+            3: {"score": 100, "thin": "approved", "approved_why": "follow_up"},
+            5: None,  # v1: no tags
+        }
+    )
+    service.personalization.campaigns.get_campaign.return_value = {"status": "DRAFT"}
+    service.personalization.approval_status.return_value.status = "NONE"
+    service.personalization.get_state.return_value.config = (
+        MagicMock(engine=engine) if engine else None
+    )
+    out = service.samples(MagicMock(), CAMPAIGN_ID)
+
+    assert out.engine == ("v2" if engine else "v1")
+    one, two, three = out.recipients[0].emails
+    assert one.state == "OK" and one.failure_codes == []  # the final email is fine
+    assert (
+        one.score == 85
+        and one.approved_email_used
+        and one.approved_why == "draft_rejected"
+    )
+    assert one.rejected_draft_codes == ["banned_word", "too_short"]
+    assert two.approved_why == "follow_up" and two.rejected_draft_codes == []
+    assert three.score is None and not three.approved_email_used
+    assert [s.score for s in out.samples] == [85, 100, None]

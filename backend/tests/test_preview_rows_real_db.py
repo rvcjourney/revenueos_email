@@ -401,3 +401,177 @@ def test_a_database_error_for_one_person_rolls_back_and_the_batch_goes_on(
     assert rows[(bad_member, 1)][3] == ["internal_error"]
     assert all(v[0] == "OK" for (m, _), v in rows.items() if m != bad_member)
     assert summary.ok == 3 and summary.failed == 3
+
+
+# -- E2e: approved follow-ups, the same in samples and real sending -------------
+
+ONE_APPROVED = {
+    **V2_CONFIG,
+    "product": {
+        **V2_CONFIG["product"],
+        "thin_emails": V2_CONFIG["product"]["thin_emails"][:1],
+    },
+}
+
+
+def _send_follow_up(session_factory, su, *, config, earlier_body, earlier_tags):
+    """generate_chunk for email 2 of a RUNNING v2 campaign whose email 1 is
+    written but NOT sent yet (SCHEDULED), with `earlier_tags` on its generation.
+    Returns (summary, generation state, tags, failure code)."""
+    w = seed_world(su, config=config, frozen={**PERSON, "company_website": THIN_SITE})
+    now = datetime.now(UTC)
+    su.execute("SET session_replication_role = replica")
+    su.execute(
+        "UPDATE messages SET status = 'SCHEDULED', rendered_at = now(), due_at = now() + interval '1 day', anchor_at = now(), frozen_destination = 'lead0@target0.test', frozen_sender_address = 'sender@acme.test',"
+        " content_subject = 'Email one', content_body_html = %s,"
+        " content_digest = %s, renderer_version = 2 WHERE id = %s",
+        [earlier_body, "b" * 64, w.message1_id],
+    )
+    su.execute(
+        """INSERT INTO message_generations (id, workspace_id, campaign_id, sequence_id,
+               step_id, enrollment_id, message_id, state, max_attempts, next_attempt_at,
+               completed_at, tags)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'SUCCEEDED',3, now(), now(), %s)""",
+        [
+            uuid.uuid4(),
+            w.ws,
+            w.campaign_id,
+            w.sequence_id,
+            w.step1,
+            w.enrollment_id,
+            w.message1_id,
+            psycopg.types.json.Jsonb(earlier_tags) if earlier_tags else None,
+        ],
+    )
+    message2 = uuid.uuid4()
+    su.execute(
+        """INSERT INTO messages (id, workspace_id, purpose, campaign_id, enrollment_id,
+               sequence_id, step_id, mailbox_id, address_id, status, due_at, anchor_at)
+           VALUES (%s,%s,'CAMPAIGN',%s,%s,%s,%s,%s,%s,'PLANNED',%s,%s)""",
+        [
+            message2,
+            w.ws,
+            w.campaign_id,
+            w.enrollment_id,
+            w.sequence_id,
+            w.step2,
+            w.mailbox_id,
+            w.address_ids[0],
+            now + timedelta(minutes=30),
+            now - timedelta(days=3),
+        ],  # the 2-day wait is over
+    )
+    su.execute(
+        "UPDATE campaign_enrollments SET next_step_id = %s, next_sequence_position = 3"
+        " WHERE id = %s",
+        [w.step2, w.enrollment_id],
+    )
+    gid = uuid.uuid4()
+    su.execute(
+        """INSERT INTO message_generations (id, workspace_id, campaign_id, sequence_id,
+               step_id, enrollment_id, message_id, state, max_attempts, next_attempt_at)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'PENDING',3,%s)""",
+        [
+            gid,
+            w.ws,
+            w.campaign_id,
+            w.sequence_id,
+            w.step2,
+            w.enrollment_id,
+            message2,
+            now - timedelta(minutes=1),
+        ],
+    )
+    su.execute("SET session_replication_role = origin")
+    runner = GenerationRunner(
+        db=GenerationDb(session_factory, w.ws),
+        service=_service(ScriptedModel()),
+        rpm=AllowAllLimiter(),
+        config=RunnerConfig(
+            lease_seconds=300,
+            chunk_size=10,
+            max_transient_errors=3,
+            daily_generation_cap=100,
+        ),
+    )
+    summary = runner.run_chunk(
+        workspace_id=w.ws, campaign_id=w.campaign_id, lease_owner="t"
+    )
+    state, tags, code = su.execute(
+        "SELECT state, tags, failure_code FROM message_generations WHERE id = %s", [gid]
+    ).fetchone()
+    return summary, state, tags, code
+
+
+def test_follow_ups_are_approved_emails_never_repeated_in_samples(
+    session_factory, su
+) -> None:
+    w, batch, _ = _seed_batch(su, "v2", ["https://a.example.in", THIN_SITE])
+    model = ScriptedModel()
+    _run_batch(session_factory, w, batch, model)
+    rows = _previews(su, batch)
+    assert model.count("email_v2") == 1  # only the RICH person's email 1
+    for member in w.member_ids:
+        tags = [rows[(member, p)][4] for p in (1, 3, 5)]
+        assert all(rows[(member, p)][0] == "OK" for p in (1, 3, 5))
+        assert [t.get("approved_why") for t in tags[1:]] == ["follow_up", "follow_up"]
+        keys = [t.get("approved_key") for t in tags if t.get("approved_key")]
+        assert len(keys) == len(set(keys)), keys  # never the same one twice
+    # Email 1 of the THIN person was approved: it counts too.
+    assert rows[(w.member_ids[1], 1)][4]["approved_why"] == "thin"
+
+
+def test_samples_and_real_sending_pick_the_same_follow_up(session_factory, su) -> None:
+    w, batch, _ = _seed_batch(su, "v2", [THIN_SITE])
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    rows = _previews(su, batch)
+    first, second = rows[(w.member_ids[0], 1)], rows[(w.member_ids[0], 3)]
+
+    summary, state, tags, _ = _send_follow_up(
+        session_factory,
+        su,
+        config=V2_CONFIG,
+        earlier_body=first[2],
+        earlier_tags=first[4],
+    )
+    assert summary.generated == 1 and state == "SUCCEEDED", summary
+    assert tags["approved_key"] == second[4]["approved_key"] != first[4]["approved_key"]
+    # An older email 1 without a key is matched by its opening: the same choice.
+    _, state, old, _ = _send_follow_up(
+        session_factory, su, config=V2_CONFIG, earlier_body=first[2], earlier_tags=None
+    )
+    assert state == "SUCCEEDED" and old["approved_key"] == second[4]["approved_key"]
+
+
+def test_no_unused_approved_email_fails_with_a_visible_code(
+    session_factory, su
+) -> None:
+    w, batch, _ = _seed_batch(su, "v2", [THIN_SITE], config=ONE_APPROVED)
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    rows = _previews(su, batch)
+    member = w.member_ids[0]
+    assert rows[(member, 1)][0] == "OK"
+    assert rows[(member, 3)][0] == "FAILED"
+    assert rows[(member, 3)][3] == ["no_unused_approved_email"]
+
+    summary, state, _, code = _send_follow_up(
+        session_factory,
+        su,
+        config=ONE_APPROVED,
+        earlier_body=rows[(member, 1)][2],
+        earlier_tags=rows[(member, 1)][4],
+    )
+    assert state == "FAILED" and code == "no_unused_approved_email", (summary, state)
+
+
+def test_v2_samples_and_emails_have_no_preheader(session_factory, su) -> None:
+    w, batch, _ = _seed_batch(su, "v2", ["https://a.example.in", THIN_SITE])
+    su.execute(
+        "UPDATE sequence_steps SET email_preheader = 'Grow your dealer network efficiently'"
+        " WHERE campaign_id = %s AND kind = 'EMAIL'",
+        [w.campaign_id],
+    )
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    bodies = [v[2] for v in _previews(su, batch).values()]
+    assert len(bodies) == 6 and not any("Grow your dealer" in b for b in bodies)
+    assert not any("display:none" in b.replace(" ", "") for b in bodies)

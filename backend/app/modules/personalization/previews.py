@@ -126,6 +126,9 @@ class PreviewRunner:
                 for r in recent_rows
             ]
         chain: dict[str, PreviousEmail] = {}
+        # Engine v2: every sample written for each person in this batch, as
+        # (approved email key or None, body text), like real sending.
+        earlier: dict[str, list[tuple[str | None, str]]] = {}
         chain_pos: dict[str, int] = {}
         failed_members: set[str] = set()
         for row in rows:  # ordered by member then step position
@@ -157,6 +160,7 @@ class PreviewRunner:
                     budget,
                     campaign_id=campaign_id,
                     recent=tuple(recent),
+                    earlier=tuple(earlier.get(member, ())),
                 )
             except Exception as exc:
                 if is_transient_database_failure(exc):
@@ -185,6 +189,12 @@ class PreviewRunner:
                 days_since_sent=0,
             )
             chain_pos[member] = int(row["step_position"])
+            earlier.setdefault(member, []).append(
+                (
+                    (outcome.tags or {}).get("approved_key"),
+                    html_to_text(outcome.body_html),
+                )
+            )
         return summary
 
     # ------------------------------------------------------------------
@@ -200,6 +210,7 @@ class PreviewRunner:
         *,
         campaign_id: UUID | None = None,
         recent: tuple[RecentEmail, ...] = (),
+        earlier: tuple[tuple[str | None, str], ...] = (),
     ) -> AttemptOutcome | None:
         retry_codes: tuple[str, ...] = ()
         last_codes: list[str] = []
@@ -240,6 +251,7 @@ class PreviewRunner:
                 campaign_id=campaign_id,
                 allow_rewrite=budget == "OK",
                 recent=recent,
+                earlier=earlier,
             )
             if budget == "OVER":
                 # Monthly budget reached: no model call; the sample is the reference.

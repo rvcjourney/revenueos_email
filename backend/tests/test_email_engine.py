@@ -39,8 +39,8 @@ def _pack(p):
 # -- evidence pack ----------------------------------------------------------
 
 
-def test_twenty_fixtures() -> None:
-    assert len(PROSPECTS) == 20 and len({p["id"] for p in PROSPECTS}) == 20
+def test_twenty_three_fixtures() -> None:
+    assert len(PROSPECTS) == 23 and len({p["id"] for p in PROSPECTS}) == 23
 
 
 @pytest.mark.parametrize("prospect", PROSPECTS, ids=lambda p: p["id"])
@@ -276,12 +276,12 @@ def test_dry_run_over_the_fixtures_offline() -> None:
     writer, judge = FakeModel(), FakeJudge()
     rows = dry_run.run(PROSPECTS, PRODUCT, writer=writer, judge=judge, max_rs=100)
     by_id = {r["id"]: r for r in rows}
-    assert len(rows) == 20
+    assert len(rows) == 23
     thin = [r for r in rows if r["evidence_level"] == "THIN"]
     assert thin and all(r["path"].startswith("segment email") for r in thin)
     assert all(r["cost_rs"] == 0 and "judge" not in r for r in thin)
     # Every non-THIN email was written; the writer never saw a THIN one.
-    assert writer.calls == 20 - len(thin)
+    assert writer.calls == len(rows) - len(thin)
     # Follow-ups get code checks only; first emails are judged.
     assert "judge" not in by_id["follow-up-2"] and "judge" not in by_id["follow-up-3"]
     assert "judge" in by_id["rich-auto-parts"]
@@ -289,7 +289,7 @@ def test_dry_run_over_the_fixtures_offline() -> None:
     # Writer (fake model id = dearest price) + judge, in rupees.
     assert by_id["rich-auto-parts"]["cost_rs"] == pytest.approx(0.005985 + 0.03705)
     totals = dry_run.summary(rows)
-    assert totals["emails"] == 20 and totals["judge_passed"] == totals["judged"]
+    assert totals["emails"] == 23 and totals["judge_passed"] == totals["judged"]
 
 
 def test_dry_run_stops_at_the_rupee_cap() -> None:

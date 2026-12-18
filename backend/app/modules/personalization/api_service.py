@@ -598,6 +598,7 @@ class PersonalizationApiService:
                 research_summary=row["research_summary"],
                 fallback_used=bool(row["fallback_used"]),
                 failure_codes=list(row["failure_codes"] or []),
+                tags=row.get("tags"),
             )
             for row in rows
         ]

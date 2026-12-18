@@ -657,7 +657,7 @@ def test_one_short_writer_call_from_one_fact_and_angle() -> None:
     model = ScriptedModel()
     outcome = _service(model).attempt(_inputs())
     assert outcome.kind == "GENERATED"
-    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-4"
+    assert outcome.prompt_version == ENGINE_V2_PROMPT_VERSION == "e2-5"
     assert model.v2_calls == [("email_v2", "gpt-4o-mini")] and model.max_tokens == [450]
     tags = outcome.tags
     assert tags["fact_type"] == "REACH" and tags["angle"] == "reach-next-place"
@@ -696,45 +696,104 @@ def test_one_rewrite_on_hard_problems_with_the_draft_and_the_exact_problem() -> 
     outcome = _service(model).attempt(_inputs())
     assert outcome.kind == "GENERATED" and outcome.tags["rewrites"] == 1
     fix = _prospect_of(model, 1)["FIX"]
-    assert fix["problems"] == ["Remove 'leading'."]
+    # The bad middle also makes it too short: that is in the same one rewrite.
+    assert fix["problems"] == [
+        "Remove 'leading'.",
+        "The body is too short: write 75 to 120 words.",
+    ]
     assert "Our leading tool may help every team." in fix["draft"]["body"]
     assert _tokens(model.writer_messages[1]) < 2500
 
 
-def test_two_failed_drafts_fall_back_with_their_cost() -> None:
+def test_two_failed_drafts_send_an_approved_email_with_their_cost() -> None:
+    """E2e correction 1: the rejected draft's codes are info only; the final
+    approved email is valid (no failure codes) and says it was used."""
     model = ScriptedModel(email_v2=[_bad, _bad])
     outcome = _service(model).attempt(_inputs())
+    assert outcome.kind == "GENERATED" and outcome.failure_codes == ()
+    tags = outcome.tags
+    assert tags["thin"] == "approved" and tags["approved_why"] == "draft_rejected"
+    assert tags["rejected_draft_codes"] == ["banned_word", "too_short"]
+    assert "fallback_reason" not in tags and tags["codes"] == []
+    assert outcome.facts_used == () and tags["fact_type"] is None
+    sent = [e for e in THIN_EMAILS if e["subject"] == outcome.subject]
+    assert sent and tags["approved_key"]
+    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-5"
+
+
+def test_two_failed_drafts_without_approved_emails_send_the_reference() -> None:
+    model = ScriptedModel(email_v2=[_bad, _bad])
+    outcome = _service(model).attempt(_inputs(objective=_config(thin_emails=[])))
     assert (
         outcome.kind == "FALLBACK" and outcome.subject == PRODUCT["reference_subject"]
     )
     assert outcome.tags["fallback_reason"] == ["banned_word"]
-    assert outcome.cost_micros > 0 and outcome.prompt_version == "e2-4"
+    assert outcome.failure_codes == ()
+
+
+def _plain_draft(prospect):
+    """Long enough, but no guess wording (a soft problem only)."""
+    data = good_draft(prospect)
+    data["body"][1] = (
+        "A company in Nagpur that opened a new unit last month needs a supplier "
+        "for its first big order, and its purchase team picks one within weeks "
+        "of the start."
+    )
+    return json.dumps(data)
 
 
 def test_soft_problems_never_rewrite_or_fall_back() -> None:
-    def short(prospect):
-        data = good_draft(prospect)
-        data["body"] = data["body"][2:]  # no fact, no guess: short and plain
-        return json.dumps(data)
-
-    model = ScriptedModel(email_v2=[short])
+    model = ScriptedModel(email_v2=[_plain_draft])
     outcome = _service(model).attempt(_inputs())
     assert outcome.kind == "GENERATED" and model.count("email_v2") == 1
-    assert {"too_short", "no_guess_wording"} <= set(outcome.tags["soft"])
+    assert "no_guess_wording" in outcome.tags["soft"]
+    assert outcome.tags["angle"] != "thin-persona"
+
+
+def _short(prospect):
+    data = good_draft(prospect)
+    data["body"] = data["body"][2:]  # no fact, no guess: short and plain
+    return json.dumps(data)
+
+
+def test_too_short_is_rewritten_then_replaced_by_an_approved_email() -> None:
+    model = ScriptedModel(email_v2=[_short, _short])
+    outcome = _service(model).attempt(_inputs())
+    assert model.count("email_v2") == 2 and outcome.tags["rewrites"] == 1
+    assert "too short" in _prospect_of(model, 1)["FIX"]["problems"][-1]
+    assert outcome.kind == "GENERATED" and outcome.tags["thin"] == "approved"
+    assert outcome.tags["rejected_draft_codes"] == ["too_short"]
+
+
+def test_too_short_fixed_by_the_rewrite_is_sent() -> None:
+    model = ScriptedModel(email_v2=[_short])
+    outcome = _service(model).attempt(_inputs())
+    assert outcome.kind == "GENERATED" and outcome.tags["rewrites"] == 1
+    assert outcome.tags["angle"] != "thin-persona"
+    assert "too_short" not in outcome.tags["soft"]
+
+
+def test_too_short_without_approved_emails_sends_the_reference() -> None:
+    model = ScriptedModel(email_v2=[_short, _short])
+    outcome = _service(model).attempt(_inputs(objective=_config(thin_emails=[])))
+    assert outcome.kind == "FALLBACK"
+    assert outcome.tags["fallback_reason"] == ["too_short"]
 
 
 def test_no_rewrite_from_the_budget_warning_share() -> None:
     model = ScriptedModel(email_v2=[_bad])
     outcome = _service(model).attempt(_inputs(allow_rewrite=False))
-    assert outcome.kind == "FALLBACK" and model.count("email_v2") == 1
+    assert model.count("email_v2") == 1 and outcome.tags["rewrites"] == 0
+    assert outcome.kind == "GENERATED"
+    assert outcome.tags["approved_why"] == "draft_rejected"
 
 
 def test_a_rewrite_error_keeps_nothing_unchecked() -> None:
     model = ScriptedModel(email_v2=[_bad, ModelTimeout()])
     outcome = _service(model).attempt(_inputs())
-    assert (
-        outcome.kind == "FALLBACK" and outcome.tags["rewrite_error"] == "model_timeout"
-    )
+    assert outcome.tags["rewrite_error"] == "model_timeout"
+    assert outcome.kind == "GENERATED"
+    assert outcome.tags["approved_why"] == "draft_rejected"
 
 
 def test_a_near_duplicate_gets_a_new_angle_and_is_still_sent() -> None:
@@ -758,10 +817,11 @@ def test_angles_rotate_across_a_batch_and_follow_ups_change_angle() -> None:
     previous = PreviousEmail(
         "Before", "Hi Rohit, an older email.", "reach-next-place", (), (), 3
     )
+    # E2e: a follow-up is an approved email, never AI-written.
     model = ScriptedModel()
     outcome = _service(model).attempt(_inputs(step_position=2, previous=previous))
-    assert outcome.kind == "GENERATED" and outcome.tags["angle"] == "reach-same-place"
-    assert _prospect_of(model)["previous_email"]["body"] == "Hi Rohit, an older email."
+    assert outcome.kind == "GENERATED" and outcome.tags["angle"] == "thin-persona"
+    assert model.count("email_v2") == 0 and outcome.tags["approved_why"] == "follow_up"
 
 
 def test_the_judge_only_logs_when_turned_on() -> None:
@@ -879,7 +939,7 @@ def test_the_runner_sends_a_v2_email_and_stores_its_tags() -> None:
 # -- the dry run ----------------------------------------------------------------
 
 
-def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
+def test_dry_run_v2_over_every_fixture_offline() -> None:
     model, printed = ScriptedModel(), []
     rows = dry_run.run_v2(
         PROSPECTS,
@@ -889,7 +949,7 @@ def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
         max_rs=100,
         echo=printed.append,
     )
-    assert len(rows) == 20 and all("cost_rs" in r for r in rows)
+    assert len(rows) == 23 and all("cost_rs" in r for r in rows)
     by_id = {r["id"]: r for r in rows}
     for p in PROSPECTS:
         assert by_id[p["id"]]["evidence_level"] == p["expect"]["level"], p["id"]
@@ -897,9 +957,9 @@ def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
     assert len(written) >= 16, [r["path"] for r in rows]
     # Every draft is kept and printed in full, rejected ones too, with progress.
     assert all(r["drafts"] for r in rows)
-    assert len(printed) == 20 and printed[0].startswith("=" * 78)
+    assert len(printed) == 23 and printed[0].startswith("=" * 78)
     assert (
-        "[1/20] rich-auto-parts" in printed[0] and "subject [next_buyer]" in printed[0]
+        "[1/23] rich-auto-parts" in printed[0] and "subject [next_buyer]" in printed[0]
     )
     assert "hard: none" in printed[0]
     # THIN evidence: the approved email for the persona, no AI, no fake fact.
@@ -907,15 +967,18 @@ def test_dry_run_v2_over_the_twenty_fixtures_offline() -> None:
     assert thin and all(r["facts_used"] == [] and r["cost_rs"] == 0 for r in thin)
     assert all(r["path"] == "approved thin email" for r in thin), thin
     summary = dry_run.summary(rows)
-    assert summary["written"] == len(written) and summary["emails"] == 20
+    assert summary["written"] == len(written) and summary["emails"] == 23
     assert summary["approved_thin"] == len(thin)
+    follow_ups = [r for r in rows if r["step"] > 1]
+    assert follow_ups and all(r["path"] == "approved follow-up" for r in follow_ups)
+    assert all(r["cost_rs"] == 0 for r in follow_ups)
     v1 = dry_run.run(PROSPECTS, PRODUCT, writer=FakeModel(), judge=model, max_rs=100)
     report = {
         "v1": {"models": {}, "summary": dry_run.summary(v1), "rows": v1},
         "v2": {"models": {}, "summary": summary, "rows": rows},
     }
     table = dry_run.side_by_side(report)
-    assert len(table.splitlines()) == 1 + 20 + 2 and "rich-auto-parts" in table
+    assert len(table.splitlines()) == 1 + 23 + 2 and "rich-auto-parts" in table
 
 
 # -- E2c: the real bad drafts of the gpt-4o-mini dry run ------------------------
@@ -1153,11 +1216,21 @@ def test_6_the_seven_thin_emails_pass_every_hard_check() -> None:
         assert check.hard == (), (email["subject"], check.hard)
 
 
-def test_6_no_thin_email_for_the_persona_sends_the_reference() -> None:
+def test_6_no_thin_email_for_the_persona_sends_another_approved_one() -> None:
     model = ScriptedModel()
     objective = _config(thin_emails=THIN_EMAILS[2:3])  # marketing only
     outcome = _service(model, research=SiteResearch(text="")).attempt(
         _inputs(objective=objective)
+    )
+    assert outcome.kind == "GENERATED" and model.v2_calls == []
+    assert outcome.tags["approved_persona"] == "other"
+    assert outcome.subject == THIN_EMAILS[2]["subject"]
+
+
+def test_6_no_approved_email_at_all_sends_the_reference() -> None:
+    model = ScriptedModel()
+    outcome = _service(model, research=SiteResearch(text="")).attempt(
+        _inputs(objective=_config(thin_emails=[]))
     )
     assert outcome.kind == "FALLBACK" and model.v2_calls == []
     assert outcome.tags["fallback_reason"] == ["thin_no_email"]
@@ -1176,10 +1249,6 @@ def test_7_a_follow_up_never_reuses_the_previous_question_or_search() -> None:
         "Would Nagpur be a good place to test this?",
     ]
     assert check_draft(_kavach(new_point), ctx).hard == ()
-    model = ScriptedModel()
-    prev = PreviousEmail("Before", previous, "reach-next-place", (), (), 3)
-    _service(model).attempt(_inputs(step_position=2, previous=prev))
-    assert _prospect_of(model)["previous_email"]["body"] == previous
     assert "never reuse its question or its search" in WRITER_SYSTEM_PROMPT
 
 
@@ -1510,8 +1579,9 @@ def test_e2_sign_off_is_the_configured_text_else_regards_and_the_product() -> No
 
 
 def test_e3_the_reference_fallback_gets_one_sign_off_never_two() -> None:
+    no_approved = _config(thin_emails=[])
     bad = ScriptedModel(email_v2=[_bad, _bad])
-    plain = _service(bad).attempt(_inputs())
+    plain = _service(bad).attempt(_inputs(objective=no_approved))
     assert plain.kind == "FALLBACK"
     assert _text_of(plain).endswith(
         "Is list building taking selling time in your "
@@ -1519,7 +1589,7 @@ def test_e3_the_reference_fallback_gets_one_sign_off_never_two() -> None:
     )
     signed_ref = PRODUCT["reference_body_html"] + "<p>Warm regards,<br>Naitik</p>"
     again = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
-        _inputs(reference_body_html=signed_ref)
+        _inputs(reference_body_html=signed_ref, objective=no_approved)
     )
     text = _text_of(again)
     assert again.kind == "FALLBACK" and text.endswith("Warm regards,\nNaitik")
@@ -1535,22 +1605,25 @@ def test_e3_the_reference_fallback_gets_one_sign_off_never_two() -> None:
     assert "Regards" not in v1_ref.body_html
 
 
-def test_e5_a_follow_up_that_falls_back_keeps_the_thread_subject() -> None:
+def test_e5_an_approved_follow_up_keeps_the_thread_subject() -> None:
     for prev_subject in (
         "Which tractor makers buy next?",
         "Re: Which tractor makers buy next?",
     ):
         prev = PreviousEmail(prev_subject, "Hi Rohit, an older email.", "x", (), (), 3)
-        outcome = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+        outcome = _service(ScriptedModel()).attempt(
             _inputs(step_position=2, previous=prev)
         )
-        assert outcome.kind == "FALLBACK"
+        assert outcome.kind == "GENERATED"
+        assert outcome.tags["approved_why"] == "follow_up"
         assert outcome.subject == "Which tractor makers buy next?"
-    threaded = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+    threaded = _service(ScriptedModel()).attempt(
         _inputs(step_position=2, previous=prev, thread_subject="Re: Which tractor")
     )
     assert threaded.subject == "Re: Which tractor"
-    first = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(_inputs())
+    first = _service(ScriptedModel(email_v2=[_bad, _bad])).attempt(
+        _inputs(objective=_config(thin_emails=[]))
+    )
     assert first.subject == PRODUCT["reference_subject"]
 
 

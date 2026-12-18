@@ -628,6 +628,40 @@ class PersonalizationRepository:
             .first()
         )
 
+    def load_earlier_emails(
+        self, *, workspace_id: UUID, enrollment_id: UUID, before_position: int
+    ) -> list[RowMapping]:
+        """Every earlier email written for this enrollment (one person in one
+        campaign), sent or not yet, with its generation's tags: engine v2 never
+        writes the same approved email to a person twice."""
+        return list(
+            self.session.execute(
+                text(
+                    """
+                    SELECT m2.content_body_html, g2.tags
+                    FROM messages m2
+                    JOIN sequence_steps s2
+                      ON s2.workspace_id = m2.workspace_id AND s2.id = m2.step_id
+                    LEFT JOIN message_generations g2
+                      ON g2.workspace_id = m2.workspace_id AND g2.message_id = m2.id
+                    WHERE m2.workspace_id = :workspace_id
+                      AND m2.enrollment_id = :enrollment_id
+                      AND m2.purpose = 'CAMPAIGN'
+                      AND m2.content_body_html IS NOT NULL
+                      AND s2.position < :before_position
+                    ORDER BY s2.position
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "enrollment_id": str(enrollment_id),
+                    "before_position": before_position,
+                },
+            )
+            .mappings()
+            .all()
+        )
+
     def record_same_thread_unavailable(
         self, *, workspace_id: UUID, message_id: UUID, reason: str
     ) -> None:

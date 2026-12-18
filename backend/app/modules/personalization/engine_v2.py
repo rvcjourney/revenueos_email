@@ -23,6 +23,13 @@ emails is checked and sent; none for the persona means the reference.
 E2d: the site's "we/our" reaches the writer as the company; an example search
 names a place and sizes only in employees; a follow-up keeps the thread's
 subject and makes a new point; a bad subject drops only itself.
+E2e: only the first email is AI-written. A follow-up is an approved email
+(product.thin_emails) never written for this person before: the persona's,
+else any other, least recently used first; none left fails the email with
+no_unused_approved_email. A lead fact must be concrete (evidence.is_concrete).
+A draft still failing a hard check or too short after its one rewrite is
+replaced by an approved email; its codes go in tags.rejected_draft_codes, never
+in the email's failure codes. v2 emails have no preheader.
 The judge is off for live v2 unless the setting turns it on, and then it only
 logs.
 
@@ -52,6 +59,7 @@ from app.modules.personalization.ports import (
     Fact,
     MalformedOutput,
     ModelError,
+    ModelPermanentError,
     ModelTimeout,
     RecentEmail,
 )
@@ -70,7 +78,6 @@ from app.modules.personalization.version import (
     GENERATED_RENDERER_VERSION,
     STANDARD_RENDERER_VERSION,
 )
-from app.modules.templates.rendering import inject_preheader, render_preheader
 from app.modules.templates.sanitizer import sanitize_email_html
 
 if TYPE_CHECKING:
@@ -230,6 +237,16 @@ _VAGUE_RE = re.compile(
     r"\bstruggl\w*|\bfac(e|es|ing) (\w+ )?challenges\b",
     re.IGNORECASE | re.MULTILINE,
 )
+# A question about places other than one named ("which city outside Gujarat?").
+_OUTSIDE_PLACE_RE = re.compile(
+    r"\b(?i:outside|beyond|other than|apart from)\s+(?:the\s+)?[A-Z]"
+)
+# their_buyers that names no customer type ("buyers of engineering solutions").
+_VAGUE_BUYERS_RE = re.compile(
+    r"\b(buyers?|customers?|clients?)\s+(of|who|seeking|looking|needing|wanting)\b|"
+    r"\b(seeking|looking for|in need of|solutions?|innovative|various|all kinds)\b",
+    re.IGNORECASE,
+)
 _CURIOUS_RE = re.compile(r"\bcurio(us|sity)\b", re.IGNORECASE)
 _QUESTION_RE = re.compile(
     r"^\s*((who|what|where|which|when|how|why)\s+(is|are|was|were|will|would|"
@@ -305,9 +322,11 @@ Copy the style of STYLE_EXAMPLES: their shape, length, plain words and tone. \
 Never copy their facts, names, numbers, searches or sentences.
 
 FIRST write their_buyers: who buys from THIS company, from THE_FACT and \
-BUYER_FACT (e.g. "hospitals" for a maker of hospital beds). Never "<their own \
-industry> buyers": a software maker's buyers are not "software buyers". The \
-subjects, the body and the example search are all about their_buyers.
+BUYER_FACT (e.g. "hospitals" for a maker of hospital beds): one specific \
+customer type, never vague ("buyers of <product>", "companies seeking \
+solutions"). Never "<their own industry> buyers" or their own industry: a \
+software maker's buyers are not "software buyers". The subjects, the body and \
+the example search are all about their_buyers.
 
 BODY, {min_words} to {max_words} words, short paragraphs, in this order:
 a) THE_FACT said plainly and correctly, about THEM: "<company> supplies ..." \
@@ -326,7 +345,9 @@ they are not present") and never a size in projects, acres, beds or rupees. \
 No wish or intent in it (needing, looking for, want, interested, ready to \
 buy, underway). When THE_ANGLE is the next place, the place is not \
 PROSPECT.city.
-d) One easy, specific question: the only ask, and the last line.
+d) One easy, specific question: the only ask, and the last line. If the \
+example search names a place, the question never says outside, beyond, other \
+than or apart from a place.
 No greeting, sign-off or link: code adds them. At most 2 question marks. Never \
 start a sentence with "As a ...". No hype or buzzwords (platform, leading, \
 seamless, AI-powered, guaranteed). Numbers and names only from the data; you \
@@ -632,7 +653,9 @@ def v2_reference(
     thread's subject on a follow-up, and the sign-off unless the reference
     already ends with one (never two)."""
     subject, body, _ = service.render_reference(
-        replace(inputs, thread_subject=thread_subject_of(inputs))
+        replace(
+            inputs, thread_subject=thread_subject_of(inputs), reference_preheader=None
+        )
     )
     sign_off = sign_off_text(inputs.objective.product)
     if not has_sign_off(html_to_text(body), sign_off):
@@ -845,10 +868,48 @@ def own_industry_buyers(text: str, ctx: CheckContext) -> list[str]:
     ]
 
 
+# Nouns that say "a firm" without saying which kind (stems).
+_HEAD_STEMS = frozenset(
+    _stem(w)
+    for w in "manufacturer manufacturers maker makers company companies firms "
+    "businesses supplier suppliers units industry industries employees".split()
+)
+
+
+def own_industry_only(phrase: str, ctx: CheckContext) -> bool:
+    """A buyer type or search that is only the recipient's own industry
+    ("manufacturers in industrial machinery" to a machinery maker). Its place
+    (capitalised words) and the role before " at " do not count."""
+    if not ctx.own_industry:
+        return False
+    kind = phrase.split(" at ", 1)[-1]
+    lower = " ".join(w for w in _WORD_RE.findall(kind) if not w[0].isupper())
+    words = _specific(lower) - _HEAD_STEMS
+    return bool(words) and words <= {_stem(w) for w in ctx.own_industry}
+
+
 def buyer_problems(draft: Draft, ctx: CheckContext) -> list[tuple[str, str]]:
     """A writer draft must be about who buys from THIS company (hard)."""
     out: list[tuple[str, str]] = []
     buyers = draft.their_buyers
+    if (m := _VAGUE_BUYERS_RE.search(buyers)) or not _specific(buyers) - _HEAD_STEMS:
+        said = f"'{m.group(0)}'" if m else "no customer type"
+        out.append(
+            (
+                "vague_buyers",
+                f"their_buyers '{buyers}' says {said}: name one specific customer "
+                "type.",
+            )
+        )
+    for phrase in (buyers, *_quoted("\n".join(draft.paragraphs))):
+        if own_industry_only(phrase, ctx):
+            out.append(
+                (
+                    "own_industry_buyers",
+                    f"'{phrase}' is their own industry, not a buyer type: name who "
+                    "buys from them.",
+                )
+            )
     if not _specific(buyers) & _specific(ctx.evidence):
         out.append(
             (
@@ -962,6 +1023,19 @@ def hard_problems(
                 "search_same_place",
                 f"The example search needs a place other than {ctx.city}.",
             )
+
+    # A search in a named place, then a question about places outside one, says
+    # two things (no city-to-state list: any such question is refused).
+    question = _last_question(text)
+    if any(_SEARCH_PLACE_RE.search(q) for q in quoted) and (
+        m := _OUTSIDE_PLACE_RE.search(question)
+    ):
+        flag(
+            "search_contradicts_question",
+            f"The example search names a place, so the question must not ask "
+            f"'{m.group(0)[:-1].strip()} ...': ask without outside, beyond, other "
+            "than or apart from a place.",
+        )
 
     # A follow-up adds a new point: never the previous question, search, opening
     # (the fact restated) or most of its text.
@@ -1103,25 +1177,61 @@ def check_draft(draft: Draft, ctx: CheckContext) -> Check:
     )
 
 
-def pick_thin(emails: Sequence[Any], persona: str, ctx: CheckContext) -> Any:
-    """The persona's approved email used least in the workspace's recent emails
-    (by subject or opening), never the one the previous email was; ties go to
-    the first listed. So one batch does not send the same email to everyone."""
-    previous = _norm(ctx.previous_body or "")
+NO_APPROVED_LEFT = "no_unused_approved_email"
 
-    def rank(item: tuple[int, Any]) -> tuple[bool, int, int]:
-        i, e = item
-        subject = _norm(e.subject)
-        opening = _norm(opening_of(e.body.split("\n")))
-        uses = sum(
-            1
-            for r in ctx.recent
-            if _norm(r.subject) == subject or (opening and _norm(r.opening) == opening)
+
+class NoApprovedEmailLeft(ModelPermanentError):
+    """A follow-up with every approved email already written for this person:
+    never repeat one. Permanent, so the sample or the email fails with it."""
+
+    code = NO_APPROVED_LEFT
+
+
+def approved_key(email: Any) -> str:
+    """A stable key of an approved email (its body text), saved in the tags."""
+    return hashlib.sha256(_norm(email.body).encode()).hexdigest()[:16]
+
+
+def pick_approved(
+    emails: Sequence[Any],
+    persona: str,
+    ctx: CheckContext,
+    earlier: Sequence[tuple[str | None, str]] = (),
+) -> tuple[Any, str] | None:
+    """(email, "persona" | "other"): an approved email never written for this
+    person (by its key; an earlier email without one by its opening), the
+    persona's first, else any other; least recently used in the workspace first,
+    ties to the first listed. None when every one was used."""
+    keys = {k for k, _ in earlier if k}
+    openings = {_norm(opening_of(b.split("\n"))) for k, b in earlier if not k} - {""}
+
+    def opening(e: Any) -> str:
+        return _norm(opening_of(e.body.split("\n")))
+
+    def last_use(e: Any) -> int:
+        # ctx.recent is newest first: a larger index is an older use.
+        subject, first = _norm(e.subject), opening(e)
+        return next(
+            (
+                i
+                for i, r in enumerate(ctx.recent)
+                if _norm(r.subject) == subject or (first and _norm(r.opening) == first)
+            ),
+            len(ctx.recent),
         )
-        return (bool(opening) and opening in previous, uses, i)
 
-    mine = [(i, e) for i, e in enumerate(emails) if persona in e.personas]
-    return min(mine, key=rank)[1] if mine else None
+    unused = [
+        (i, e)
+        for i, e in enumerate(emails)
+        if approved_key(e) not in keys and opening(e) not in openings
+    ]
+    for how, group in (
+        ("persona", [x for x in unused if persona in x[1].personas]),
+        ("other", [x for x in unused if persona not in x[1].personas]),
+    ):
+        if group:
+            return max(group, key=lambda x: (last_use(x[1]), -x[0]))[1], how
+    return None
 
 
 class EngineV2:
@@ -1289,10 +1399,23 @@ class EngineV2:
                 "cost_micros": spend.cost_micros,
             }
 
-        if fact is None:
-            # Approved as written: no their_buyers, and it may be a style example.
-            thin_ctx = replace(ctx, evidence="", examples=())
-            chosen = self._thin(product, persona, thin_ctx, tags)
+        # Approved as written: no their_buyers, and it may be a style example.
+        thin_ctx = replace(ctx, evidence="", examples=())
+        earlier = inputs.earlier or (
+            ((None, previous.body_text),) if previous is not None else ()
+        )
+        if inputs.step_position > 1:
+            # A follow-up is never AI-written: an approved email new to this person.
+            chosen = self._approved(
+                product, persona, thin_ctx, earlier, tags, "follow_up"
+            )
+            angle = THIN_ANGLE
+            if chosen is None:
+                raise NoApprovedEmailLeft(
+                    "every approved email was already written for this person"
+                )
+        elif fact is None:
+            chosen = self._approved(product, persona, thin_ctx, earlier, tags, "thin")
             angle = THIN_ANGLE
             if chosen is None:
                 tags["fallback_reason"] = ["thin_no_email"]
@@ -1335,11 +1458,29 @@ class EngineV2:
                     **usage(),
                 )
 
+            draft, check = chosen
+            rejected = [
+                *check.codes,
+                *(["too_short"] if "too_short" in check.soft else []),
+            ]
+            if rejected:
+                # Still bad after the rewrite: an approved email instead.
+                approved = self._approved(
+                    product, persona, thin_ctx, earlier, tags, "draft_rejected"
+                )
+                if approved is not None and not approved[1].hard:
+                    tags["rejected_draft_codes"] = rejected[:12]
+                    chosen, angle = approved, THIN_ANGLE
+                elif not check.hard:
+                    # Too short and no approved email: the reference, never it.
+                    chosen = (draft, replace(check, hard=(("too_short", "too short"),)))
+
         draft, check = chosen
+        wrote = angle != THIN_ANGLE
         tags.update(
             angle=angle,
-            fact_type=fact.type if fact else None,
-            buyer_fact_type=buyer_fact.type if buyer_fact else None,
+            fact_type=fact.type if fact and wrote else None,
+            buyer_fact_type=buyer_fact.type if buyer_fact and wrote else None,
             their_buyers=draft.their_buyers[:80] or None,
             subject_type=check.subject_type or None,
             words=len(" ".join(draft.paragraphs).split()),
@@ -1348,7 +1489,7 @@ class EngineV2:
             soft=list(check.soft),
             codes=list(check.codes)[:12],
         )
-        if not check.hard and self._judge_enabled and ctx.step == 1 and fact:
+        if not check.hard and self._judge_enabled and ctx.step == 1 and wrote:
             tags["judge"] = self._judge(
                 model, draft, check, lead, pack, product, spend, ws
             )
@@ -1377,15 +1518,15 @@ class EngineV2:
             )
 
         allowed = frozenset({product.signup_url} if link_line else set())
-        body = inject_preheader(
-            render_for_config(
-                config, sanitize_email_html(assemble_body_html(paragraphs, allowed))
-            ),
-            render_preheader(inputs.reference_preheader, variables),
+        # No preheader in v2: the inbox shows the email's first line.
+        body = render_for_config(
+            config, sanitize_email_html(assemble_body_html(paragraphs, allowed))
         )
         subject = check.subject
         facts_used = (
-            (Fact(id=fact.id, source="WEBSITE", text=fact.text),) if fact else ()
+            (Fact(id=fact.id, source="WEBSITE", text=fact.text),)
+            if fact and wrote
+            else ()
         )
         from app.modules.personalization.service import AttemptOutcome
 
@@ -1463,8 +1604,14 @@ class EngineV2:
         drafts = [(first, angle_id)]
         draft, check = first
         tags["rewrites"] = 0
-        if (check.hard or check.near_duplicate) and inputs.allow_rewrite:
+        short = "too_short" in check.soft
+        if (check.hard or check.near_duplicate or short) and inputs.allow_rewrite:
             problems = [d for _, d in check.hard]
+            if short:
+                problems.append(
+                    f"The body is too short: write {ctx.min_words} to "
+                    f"{ctx.max_words} words."
+                )
             if check.near_duplicate:
                 # A near-copy of a batch email: same fact, a different angle.
                 angle_id, angle_text = self.next_angle(fact.type, avoid=angle_id)
@@ -1484,7 +1631,9 @@ class EngineV2:
                 drafts.append((second, angle_id))
             except ModelError as exc:
                 tags["rewrite_error"] = exc.code
-        clean = [d for d in drafts if not d[0][1].hard]
+        clean = [
+            d for d in drafts if not d[0][1].hard and "too_short" not in d[0][1].soft
+        ]
         if not clean:
             return drafts[-1]
         # The best score; on a tie the later draft (it fixed something).
@@ -1534,23 +1683,36 @@ class EngineV2:
             },
         ]
 
-    def _thin(
-        self, product: Any, persona: str, ctx: CheckContext, tags: dict[str, Any]
+    def _approved(
+        self,
+        product: Any,
+        persona: str,
+        ctx: CheckContext,
+        earlier: Sequence[tuple[str | None, str]],
+        tags: dict[str, Any],
+        why: str,
     ) -> tuple[Draft, Check] | None:
-        """No website fact: no AI. The project's approved email for the persona,
-        checked like every draft (a follow-up repeating it falls back)."""
-        email = pick_thin(product.thin_emails, persona, ctx)
-        tags["thin"] = "approved" if email else "none"
-        tags["rewrites"] = 0
-        if email is None:
+        """No AI: an approved email new to this person (pick_approved), checked
+        like every draft. `why`: thin, follow_up or draft_rejected."""
+        picked = pick_approved(product.thin_emails, persona, ctx, earlier)
+        tags["rewrites"] = tags.get("rewrites", 0)
+        if picked is None:
+            tags["thin"] = "none"
             return None
+        email, how = picked
+        tags.update(
+            thin="approved",
+            approved_key=approved_key(email),
+            approved_why=why,
+            approved_persona=how,
+        )
         draft = Draft(
             "",
             ({"text": tidy(email.subject), "type": "thin"},),
             _paragraphs(email.body.split("\n")),
         )
         check = check_draft(draft, ctx)
-        self._trace("approved thin email", THIN_ANGLE, draft, check)
+        self._trace(f"approved email ({why})", THIN_ANGLE, draft, check)
         return draft, check
 
     def _judge(

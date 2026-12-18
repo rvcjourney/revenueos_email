@@ -52,7 +52,15 @@ class RevenueOSSampleOut(BaseModel):
     body_html: str | None = None
     # True when the recipient had too little data and got the reference email.
     fallback_used: bool = False
+    # Problems of THIS email only (the one shown); empty when it is fine.
     failure_codes: list[str] = Field(default_factory=list)
+    # Engine v2 only: the email's check score, whether it is an approved email
+    # (thin_emails) and why, and the codes of an AI draft replaced by it
+    # (information, never a failure of this email).
+    score: int | None = None
+    approved_email_used: bool = False
+    approved_why: str | None = None
+    rejected_draft_codes: list[str] = Field(default_factory=list)
 
 
 class RevenueOSSampleEmailOut(BaseModel):
@@ -62,6 +70,10 @@ class RevenueOSSampleEmailOut(BaseModel):
     body_html: str | None = None
     fallback_used: bool = False
     failure_codes: list[str] = Field(default_factory=list)
+    score: int | None = None
+    approved_email_used: bool = False
+    approved_why: str | None = None
+    rejected_draft_codes: list[str] = Field(default_factory=list)
 
 
 class RevenueOSSampleRecipientOut(BaseModel):
@@ -81,6 +93,8 @@ class RevenueOSSamplesOut(BaseModel):
     # or emails changed after they were written.
     samples_status: SamplesStatus
     approval_status: Literal["NONE", "APPROVED", "STALE"]
+    # Which engine writes this campaign's emails (its stored objective).
+    engine: Literal["v1", "v2"] = "v1"
     # The version shown: send both back to approve, or batch_id with feedback.
     batch_id: UUID | None = None
     config_digest: str | None = None
@@ -172,9 +186,11 @@ class RevenueOSApprovalService:
                         recipient_company=person.company,
                     )
                 )
+        config = self.personalization.get_state(context, campaign_id).config
         return RevenueOSSamplesOut(
             campaign_id=campaign_id,
             campaign_status=campaign["status"],
+            engine="v2" if config is not None and config.engine == "v2" else "v1",
             samples_status=_samples_status(batch),
             approval_status=self.personalization.approval_status(
                 context, campaign_id
@@ -318,6 +334,7 @@ class RevenueOSApprovalService:
 
 
 def _email_out(number: int, item: PreviewItemOut) -> RevenueOSSampleEmailOut:
+    tags = item.tags or {}
     return RevenueOSSampleEmailOut(
         email_number=number,
         state=item.state,
@@ -325,4 +342,10 @@ def _email_out(number: int, item: PreviewItemOut) -> RevenueOSSampleEmailOut:
         body_html=item.body_html,
         fallback_used=item.fallback_used,
         failure_codes=item.failure_codes,
+        score=tags.get("score") if isinstance(tags.get("score"), int) else None,
+        approved_email_used=tags.get("thin") == "approved",
+        approved_why=tags.get("approved_why")
+        if tags.get("thin") == "approved"
+        else None,
+        rejected_draft_codes=[str(c) for c in tags.get("rejected_draft_codes") or []],
     )

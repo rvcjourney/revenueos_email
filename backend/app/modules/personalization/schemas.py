@@ -90,6 +90,9 @@ class PreviewItemOut(BaseModel):
     research_summary: dict[str, Any] | None = None
     fallback_used: bool = False
     failure_codes: list[str] = Field(default_factory=list)
+    # Engine v2's log of this sample (score, approved email used, codes of a
+    # rejected draft); None for v1.
+    tags: dict[str, Any] | None = None
 
 
 class PreviewBatchOut(BaseModel):

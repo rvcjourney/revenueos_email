@@ -79,6 +79,10 @@ class GenerationInputs:
     campaign_id: UUID | None = None
     allow_rewrite: bool = True
     recent: tuple[RecentEmail, ...] = ()
+    # Engine v2: every earlier email written for this person in this campaign
+    # (sent or not yet), as (approved email key from its tags or None, body
+    # text), so a follow-up never repeats an approved email.
+    earlier: tuple[tuple[str | None, str], ...] = ()
 
 
 @dataclass(frozen=True)

@@ -489,5 +489,72 @@
    "level": "BASIC",
    "site_match": "MATCH"
   }
+ },
+ {
+  "id": "real-ideas-design",
+  "note": "E2e real case: only a marketing line (was classed GROWTH) -> THIN, approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Amit",
+   "last_name": "Patel",
+   "title": "Director",
+   "company": "Ideas Design Solutions",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://ideasdesignsolutions.com",
+   "city": "Ahmedabad"
+  },
+  "pages": [
+   [
+    "https://ideasdesignsolutions.com/",
+    "<html><head><title>Ideas Design Solutions</title></head><body><nav><a href='/about'>About</a></nav><p>Certified and trained technical support team to help you transform your product development idea into reality.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "THIN",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "real-pressurejet",
+  "note": "E2e real case: an address (never REACH) and 30+ years (the SIZE lead fact)",
+  "step": 1,
+  "person": {
+   "first_name": "Kiran",
+   "last_name": "Shah",
+   "title": "Sales Manager",
+   "company": "PressureJet Systems",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://pressurejetsystems.com",
+   "city": "Ahmedabad"
+  },
+  "pages": [
+   [
+    "https://pressurejetsystems.com/",
+    "<html><head><title>PressureJet Systems</title></head><body><nav><a href='/about'>About</a></nav><p>Plot No. 45, GIDC Estate, Vatva, Ahmedabad, Gujarat 382445, India</p><p>30+ years in high pressure water jetting and industrial cleaning equipment.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH",
+   "lead_fact_type": "SIZE"
+  }
+ },
+ {
+  "id": "real-thin-no-site",
+  "note": "E2e real case: no website at all -> THIN, approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Ravi",
+   "last_name": "Mehta",
+   "title": "Owner",
+   "company": "Mehta Engineering Works",
+   "company_industry": "Industrial Machinery",
+   "city": "Surat"
+  },
+  "pages": [],
+  "expect": {
+   "level": "THIN",
+   "site_match": "UNKNOWN"
+  }
  }
 ]
