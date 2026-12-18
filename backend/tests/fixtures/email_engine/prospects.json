@@ -631,5 +631,105 @@
    "level": "BASIC",
    "site_match": "MATCH"
   }
+ },
+ {
+  "id": "payroll-count",
+  "note": "E2-7: payroll software with a customer count -> type 1 from the count line, role HR heads",
+  "step": 1,
+  "person": {
+   "first_name": "Pooja",
+   "last_name": "Mehta",
+   "title": "Sales Head",
+   "company": "Vetan Payroll Systems",
+   "company_industry": "Software",
+   "company_website": "https://vetanpayroll.in",
+   "city": "Surat",
+   "state": "Gujarat"
+  },
+  "pages": [
+   [
+    "https://vetanpayroll.in/",
+    "<html><head><title>Vetan Payroll | Payroll software</title></head><body><nav><a href='/about'>About</a></nav><p>Vetan builds payroll and attendance software used by 1,800 garment factories.</p><p>Offices in Surat and Tiruppur support customers in 6 states.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "RICH",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "cement-150-plants",
+  "note": "E2-7: '150 plants' with buyers 'cement plants' is no valid count -> REACH",
+  "step": 1,
+  "person": {
+   "first_name": "Rajesh",
+   "last_name": "Bhati",
+   "title": "Regional Sales Manager",
+   "company": "Agnikul Refractories",
+   "company_industry": "Refractories",
+   "company_website": "https://agnikulrefractories.com",
+   "city": "Udaipur",
+   "state": "Rajasthan"
+  },
+  "pages": [
+   [
+    "https://agnikulrefractories.com/",
+    "<html><head><title>Agnikul Refractories</title></head><body><nav><a href='/about'>About</a></nav><p>Agnikul Refractories supplies kiln linings for cement plants.</p><p>Our team serves 150 plants from offices in Udaipur and Raipur.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "RICH",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "offering-no-buyer",
+  "note": "E2-7: an offering with no clear buyer -> empty buyers, approved email, no retry",
+  "step": 1,
+  "person": {
+   "first_name": "Mahesh",
+   "last_name": "Shah",
+   "title": "Owner",
+   "company": "Shah Steel Traders",
+   "company_industry": "Wholesale",
+   "company_website": "https://shahsteeltraders.in",
+   "city": "Ahmedabad",
+   "state": "Gujarat"
+  },
+  "pages": [
+   [
+    "https://shahsteeltraders.in/",
+    "<html><head><title>Shah Steel Traders</title></head><body><nav><a href='/about'>About</a></nav><p>Shah Steel Traders supplies stainless steel sheets, pipes and fittings.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "it-teams",
+  "note": "E2-7: sells to IT teams -> role IT heads, buyers a company type",
+  "step": 1,
+  "person": {
+   "first_name": "Arjun",
+   "last_name": "Rao",
+   "title": "Business Development Manager",
+   "company": "CloudNest Managed Services",
+   "company_industry": "IT Services",
+   "company_website": "https://cloudnest.in",
+   "city": "Hyderabad",
+   "state": "Telangana"
+  },
+  "pages": [
+   [
+    "https://cloudnest.in/",
+    "<html><head><title>CloudNest | Managed IT</title></head><body><nav><a href='/about'>About</a></nav><p>CloudNest provides managed backup and endpoint security for IT teams at private hospitals.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
  }
 ]

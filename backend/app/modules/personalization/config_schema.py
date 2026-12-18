@@ -207,6 +207,10 @@ class ProductData(BaseModel):
     # The roles a template's {role} may be, and buyer types that are no business.
     buyer_roles: list[ShortPhrase] = Field(default_factory=list, max_length=30)
     not_business_buyers: list[ShortPhrase] = Field(default_factory=list, max_length=40)
+    # E2-7: the last words of a person or job title, never a buyer type
+    # ("head", "manager"). Unset = first_email.DEFAULT_PERSON_WORDS; None keeps
+    # it out of the stored config, so earlier approvals keep their digest.
+    person_words: list[ShortPhrase] | None = Field(default=None, max_length=40)
 
     @field_validator("first_emails")
     @classmethod
@@ -243,10 +247,11 @@ class ProductData(BaseModel):
         "style_examples",
         "buyer_roles",
         "not_business_buyers",
+        "person_words",
     )
     @classmethod
-    def _statements(cls, value: list[str]) -> list[str]:
-        return [_clean(item) for item in value]
+    def _statements(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else [_clean(item) for item in value]
 
 
 class PersonalizationConfig(BaseModel):

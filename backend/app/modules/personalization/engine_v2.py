@@ -1,9 +1,10 @@
 """Email engine v2 (E2, simplified in E2b, E2c quality).
 
 Per email:
-1. CODE picks one lead fact from the evidence pack by type (GROWTH > REACH >
-   CUSTOMERS > SIZE > OFFERING) and an angle for that type, rotated within the
-   batch, plus the best other CUSTOMERS or OFFERING fact (who buys from them).
+1. CODE picks one lead fact from the evidence pack by type (GROWTH > CUSTOMERS
+   with a count of one buyer type > REACH > other CUSTOMERS > SIZE > OFFERING)
+   and an angle for that type, rotated within the batch, plus the best other
+   CUSTOMERS or OFFERING fact (who buys from them).
    Generic rules only, nothing about one product.
 2. ONE short writer call: the fixed instructions and the campaign block (product
    data and the project's style examples) first, so the provider caches them;
@@ -90,7 +91,16 @@ EXAMPLE_RUN = 8  # words in a row that may not be copied from a style example
 RECENT_IN_PROMPT = 5
 
 # Fact types, most useful first (the evidence pack's own types).
-FACT_ORDER = ("GROWTH", "REACH", "CUSTOMERS", "SIZE", "OFFERING")
+# E2-7: a CUSTOMERS line with a count of one buyer type leads to a type-1 email,
+# so it goes before REACH; one without such a count goes after it.
+FACT_ORDER = (
+    "GROWTH",
+    "CUSTOMERS",
+    "REACH",
+    "CUSTOMERS_NO_COUNT",
+    "SIZE",
+    "OFFERING",
+)
 THIN_ANGLE = "thin-persona"
 TEMPLATE_ANGLE = "first-template"  # email 1 from an approved template (E2-6)
 
@@ -389,10 +399,18 @@ def third_person(text: str, company: str) -> str:
 
 def pick_fact(facts: Sequence[EvidenceFact]) -> EvidenceFact | None:
     """The one fact to write from: the most useful type, then the best score."""
+    from app.modules.personalization.first_email import has_customer_count
+
     order = {t: i for i, t in enumerate(FACT_ORDER)}
+
+    def kind(f: EvidenceFact) -> str:
+        if f.type == "CUSTOMERS" and not has_customer_count(f.text):
+            return "CUSTOMERS_NO_COUNT"
+        return f.type
+
     return min(
         facts,
-        key=lambda f: (order.get(f.type, len(order)), -f.score),
+        key=lambda f: (order.get(kind(f), len(order)), -f.score),
         default=None,
     )
 
@@ -1100,6 +1118,7 @@ class EngineV2:
             from app.modules.personalization.first_email import (
                 FillContext,
                 name_conflict,
+                person_words_of,
             )
 
             site_lines = [
@@ -1118,6 +1137,8 @@ class EngineV2:
                     evidence="\n".join(f.text for f in pack.facts),
                     roles=tuple(product.buyer_roles),
                     not_business=tuple(product.not_business_buyers),
+                    person_words=person_words_of(product),
+                    reach_fact=any(f.type == "REACH" for f in pack.facts),
                     own_industry=str(variables.get("company_industry") or ""),
                     city=str(variables.get("city") or "").strip(),
                     state=str(variables.get("state") or "").strip(),
@@ -1258,7 +1279,7 @@ class EngineV2:
     ) -> Any:
         """The blanks (a timeout retried once), checked and filled; at most one
         retry with the exact problems. Returns first_email.Built."""
-        from app.modules.personalization.first_email import build
+        from app.modules.personalization.first_email import NO_BUYER, build
 
         def ask(fix: Mapping[str, Any] | None) -> Any:
             blanks = self._blanks(model, ctx, fact, pack, product, inputs, spend, fix)
@@ -1284,7 +1305,8 @@ class EngineV2:
             tags["timeouts"] = 1
             built = ask(None)  # a second timeout falls back
         tags["rewrites"] = 0
-        if built.problems and inputs.allow_rewrite:
+        # No clear buyer type: asking again only invites a guess.
+        if built.problems and inputs.allow_rewrite and NO_BUYER not in built.codes:
             tags["rewrites"] = 1
             fix = {
                 "blanks": built.blanks.as_tags(),
@@ -1311,12 +1333,14 @@ class EngineV2:
             FILL_SCHEMA,
             FILL_SYSTEM_PROMPT,
             parse_blanks,
+            person_words_of,
         )
 
         # Fixed for the whole campaign: cached by the provider after the system prompt.
         campaign = {
             "buyer_roles": list(product.buyer_roles),
             "not_business_buyers": list(product.not_business_buyers),
+            "person_words": list(person_words_of(product)),
         }
         prospect: dict[str, Any] = {
             "company": short_company(ctx.company),

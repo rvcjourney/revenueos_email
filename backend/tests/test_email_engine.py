@@ -39,8 +39,8 @@ def _pack(p):
 # -- evidence pack ----------------------------------------------------------
 
 
-def test_twenty_six_fixtures() -> None:
-    assert len(PROSPECTS) == 26 and len({p["id"] for p in PROSPECTS}) == 26
+def test_thirty_fixtures() -> None:
+    assert len(PROSPECTS) == 30 and len({p["id"] for p in PROSPECTS}) == 30
 
 
 @pytest.mark.parametrize("prospect", PROSPECTS, ids=lambda p: p["id"])
@@ -276,7 +276,7 @@ def test_dry_run_over_the_fixtures_offline() -> None:
     writer, judge = FakeModel(), FakeJudge()
     rows = dry_run.run(PROSPECTS, PRODUCT, writer=writer, judge=judge, max_rs=100)
     by_id = {r["id"]: r for r in rows}
-    assert len(rows) == 26
+    assert len(rows) == 30
     thin = [r for r in rows if r["evidence_level"] == "THIN"]
     assert thin and all(r["path"].startswith("segment email") for r in thin)
     assert all(r["cost_rs"] == 0 and "judge" not in r for r in thin)
@@ -289,7 +289,7 @@ def test_dry_run_over_the_fixtures_offline() -> None:
     # Writer (fake model id = dearest price) + judge, in rupees.
     assert by_id["rich-auto-parts"]["cost_rs"] == pytest.approx(0.005985 + 0.03705)
     totals = dry_run.summary(rows)
-    assert totals["emails"] == 26 and totals["judge_passed"] == totals["judged"]
+    assert totals["emails"] == 30 and totals["judge_passed"] == totals["judged"]
 
 
 def test_dry_run_stops_at_the_rupee_cap() -> None:

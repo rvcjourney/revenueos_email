@@ -379,11 +379,12 @@ def test_the_future_stays_future() -> None:
 def test_counts_of_machines_brands_or_states_are_no_customers(
     source: str, count: str
 ) -> None:
+    # E2-7: a number the evidence says that is no count of the buyers type is
+    # dropped (no type-1 email), never a retry.
     ctx = _ctx(source.split(" has ")[0].split(" supplies ")[0], "CUSTOMERS", source)
     blanks = Blanks(customer_count=count, buyers="job shops", buyer="job shop")
-    assert "count_not_customers" in {
-        c for c, _ in build(blanks, ctx, TEMPLATES, ()).problems
-    }
+    assert "count_not_customers" not in _codes(blanks, ctx)
+    assert values_of(blanks, ctx)["customer_count"] == ""
 
 
 def test_1200_machines_installed_never_gets_a_customers_template() -> None:
@@ -418,8 +419,8 @@ def test_1200_machines_installed_never_gets_a_customers_template() -> None:
     outcome = _service(model, research=research).attempt(
         _inputs(frozen_variables=machinery["person"])
     )
-    assert not str(outcome.tags.get("template_key") or "").startswith("1")
-    assert "count_not_customers" in outcome.tags.get("rejected_codes", [])
+    assert outcome.tags["template_key"][0] == "3"  # its REACH fact; no retry
+    assert outcome.tags["rewrites"] == 0 and "rejected_codes" not in outcome.tags
 
 
 def test_buyers_may_be_inferred_only_for_offering_and_size_facts() -> None:
@@ -432,8 +433,9 @@ def test_buyers_may_be_inferred_only_for_offering_and_size_facts() -> None:
 
 
 def test_farmers_are_no_business_buyers_and_get_an_approved_email() -> None:
-    for buyers in ("farmers", "farm operators", "small farmers"):
-        blanks = Blanks(**{**NIRMAL_BLANKS.as_tags(), "buyers": buyers})
+    # E2-7: the whole phrase or its last word ("farm operators" now passes).
+    for buyers, buyer in (("farmers", "farmer"), ("farms", "farm")):
+        blanks = Blanks(**{**NIRMAL_BLANKS.as_tags(), "buyers": buyers, "buyer": buyer})
         assert "buyers_not_business" in _codes(blanks, NIRMAL), buyers
     farm = next(p for p in PROSPECTS if p["id"] == "agri-farmers")
     research = SiteResearch()
@@ -527,10 +529,13 @@ def test_without_any_place_only_3b_or_an_approved_email() -> None:
     assert build(blanks, ctx, TEMPLATES, ()).template_key == "3B"
     no_3b = [t for t in TEMPLATES if t.key != "3B"]
     assert build(blanks, ctx, no_3b, ()).codes == ["no_template"]
-    # A CUSTOMERS fact without a place: every 1x search needs one -> REACH 3B.
+    # A CUSTOMERS fact without a place: every 1x and 4x search needs one; 3B
+    # only when the evidence has a REACH fact (E2-7).
     medline = FillContext(**{**MEDLINE.__dict__, "state": ""})
     none = Blanks(**{**MEDLINE_BLANKS.as_tags(), "main_city": ""})
-    assert build(none, medline, TEMPLATES, ()).template_key == "3B"
+    assert build(none, medline, TEMPLATES, ()).codes == ["no_template"]
+    reach = FillContext(**{**medline.__dict__, "reach_fact": True})
+    assert build(none, reach, TEMPLATES, ()).template_key == "3B"
 
 
 def test_covered_place_is_never_the_new_site_of_a_growth_fact() -> None:
@@ -546,7 +551,9 @@ def test_type_fallback_customers_then_reach_then_offering() -> None:
     no_growth = [t for t in TEMPLATES if "GROWTH" not in t.types]
     assert pick_template(no_growth, "GROWTH", values, (), "X").key == "1A"
     no_count = {**values, "customer_count": "", "count": "", "next_count": ""}
-    assert pick_template(no_growth, "GROWTH", no_count, (), "X").key == "3A"
+    assert pick_template(no_growth, "GROWTH", no_count, (), "X", True).key == "3A"
+    # No REACH fact in the evidence: never a type-3 email (E2-7).
+    assert pick_template(no_growth, "GROWTH", no_count, (), "X").key == "4A"
     only_offering = [t for t in TEMPLATES if "OFFERING" in t.types]
     assert pick_template(only_offering, "GROWTH", no_count, (), "X").key == "4A"
 
