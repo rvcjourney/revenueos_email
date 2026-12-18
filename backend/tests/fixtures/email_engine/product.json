@@ -114,6 +114,143 @@
           "subject": "What if the list was ready on Monday morning?",
           "body": "On many Mondays, a sales team starts with the same question: who do we call this week?\nSomeone opens an old Excel sheet, someone searches LinkedIn, and by the time the list is ready it may already be Wednesday.\nWith QuickICP, the list takes one sentence: \"valve dealers in Rajkot\". You get the companies, the right people, and their verified emails and phone numbers, and you can download it as a CSV.\nHow does your team build its list today?"
         }
+      ],
+      "buyer_roles": [
+        "purchase heads",
+        "owners",
+        "HR heads",
+        "plant heads",
+        "project heads",
+        "IT heads",
+        "marketing heads",
+        "admin heads"
+      ],
+      "not_business_buyers": [
+        "farmers",
+        "farms",
+        "home users",
+        "households",
+        "consumers",
+        "students",
+        "patients",
+        "individuals"
+      ],
+      "first_emails": [
+        {
+          "key": "1A",
+          "types": [
+            "CUSTOMERS"
+          ],
+          "needs": [
+            "customer_count"
+          ],
+          "subject": "Who could be {buyer} number {next_count} for {company}?",
+          "search": "{role} at {buyers} in {place} with 200+ employees",
+          "body": "{fact} So who is number {next_count}?\nIt may be {a_buyer} close to one of your customers that has never heard from your team. Buyers like this are easy to miss, because they rarely come looking.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich city would you like to start with?"
+        },
+        {
+          "key": "1B",
+          "types": [
+            "CUSTOMERS"
+          ],
+          "needs": [
+            "customer_count"
+          ],
+          "subject": "{count} {buyers} said yes. Who is next?",
+          "search": "{role} at {buyers} in {place} with 200+ employees",
+          "body": "{fact} That's good proof to show the next one. The question is which one to call.\nThere may be many more {buyers} with the same need. But a long list from a directory doesn't tell you who decides, or how to reach them.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nIf you could call ten new {buyers} this week, where would they be?"
+        },
+        {
+          "key": "1C",
+          "types": [
+            "CUSTOMERS"
+          ],
+          "needs": [
+            "customer_count"
+          ],
+          "subject": "The {buyers} next door to your customers",
+          "search": "{role} at {buyers} in {place} with 200+ employees",
+          "body": "{fact} What about the other {buyers} in the same cities?\nThey may have the same need, and some may even know one of your customers. That makes the first call easier. But someone has to find them first, and that work often waits for a quieter week.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich area would you check first?"
+        },
+        {
+          "key": "2A",
+          "types": [
+            "GROWTH"
+          ],
+          "needs": [
+            "new_site"
+          ],
+          "subject": "Who will fill the {new_site}'s order book?",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} So who will the first new orders come from?\nYour current customers may take some of that capacity. The rest could come from {buyers} who buy from someone else today and have never spoken to your team.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich type of customer would you like to add first?"
+        },
+        {
+          "key": "2B",
+          "types": [
+            "GROWTH"
+          ],
+          "needs": [],
+          "subject": "Your next step is ready. Are the buyers?",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} Growth like this often needs new customers too, not only more orders from the old ones.\nFinding them is slow work. Someone has to search for {buyers}, find the person who decides, and then find a number that works, all while handling today's orders.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nHow is your team finding new {buyers} today?"
+        },
+        {
+          "key": "3A",
+          "types": [
+            "REACH"
+          ],
+          "needs": [],
+          "subject": "The {buyers} that haven't heard of you yet",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} How many more {buyers} buy from someone else, only because nobody from your team has called them?\nOften the hard part isn't the call. It's finding out who to ask for, and getting a number that works.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich city would you try first?"
+        },
+        {
+          "key": "3B",
+          "types": [
+            "REACH"
+          ],
+          "needs": [],
+          "subject": "Which city should your team open next?",
+          "search": "{role} at {buyers} with 50+ employees",
+          "body": "{fact} Is there a city where you should be selling, but nobody has started yet?\nThe first few customers in a new city are the hardest. You may not have a referral there, and people don't know your name. A short list of the right people to call makes that start much easier.\nWith QuickICP, you type \"{search}\", add the city you want, and get the companies, the right people, and their verified emails and phone numbers.\nWhich new city is on your mind for next year?"
+        },
+        {
+          "key": "3C",
+          "types": [
+            "REACH"
+          ],
+          "needs": [
+            "product",
+            "covered_place"
+          ],
+          "subject": "Who else buys {product} in {place}?",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} In the cities you already cover, how many {buyers} are still not your customers?\nThey're close enough to visit, so they could be the easiest ones to win. But there may be no full list of them, because everyone assumes the team already knows the area.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWould you start with {place}, or somewhere else?"
+        },
+        {
+          "key": "4A",
+          "types": [
+            "OFFERING",
+            "SIZE"
+          ],
+          "needs": [
+            "product"
+          ],
+          "subject": "Who bought {product} this month, but not from you?",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} Somewhere near {place}, {a_buyer} may be ordering the same thing today from another supplier.\nMaybe they didn't compare and choose someone else. They may never have known you were an option.\nWith QuickICP, you type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich type of {buyer} would you most like to supply?"
+        },
+        {
+          "key": "4B",
+          "types": [
+            "OFFERING",
+            "SIZE"
+          ],
+          "needs": [],
+          "subject": "Ten {buyers} you should be talking to",
+          "search": "{role} at {buyers} in {place}",
+          "body": "{fact} If someone gave your team ten new {buyers} in {place} tomorrow, with the right person and a direct number for each, what would they do?\nMost likely, they'd start calling. Calling is rarely the problem. Making the list is, because it takes hours and it's easy to put off.\nQuickICP makes that list. You type \"{search}\" and get the companies, the right people, and their verified emails and phone numbers.\nWhich ten would you want first?"
+        }
       ]
     }
   },

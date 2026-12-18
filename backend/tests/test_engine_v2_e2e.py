@@ -4,8 +4,8 @@ fake model, no network, no database.
 B  follow-ups are approved emails (thin_emails), never one already written for
    the person (by key; older emails by opening), persona first, then any other,
    least recently used first; none left -> no_unused_approved_email.
-C  a lead fact must be concrete; address lines are no fact; vague or own-industry
-   buyers, and a search place contradicted by the question, are hard problems.
+C  a lead fact must be concrete; address lines are no fact; a search place
+   contradicted by the question is a hard problem (approved emails).
 D  no preheader in v2 (v1 unchanged).
 """
 
@@ -19,11 +19,9 @@ from app.modules.personalization.config_schema import (
     ThinEmail,
 )
 from app.modules.personalization.engine_v2 import (
-    WRITER_SYSTEM_PROMPT,
     CheckContext,
     NoApprovedEmailLeft,
     approved_key,
-    check_draft,
     hard_problems,
     pick_approved,
     pick_fact,
@@ -38,7 +36,6 @@ from app.modules.personalization.evidence import (
 from app.modules.personalization.ports import PreviousEmail
 from app.modules.personalization.version import ENGINE_V2_PROMPT_VERSION
 from tests.test_engine_v2 import (
-    KAVACH_BODY,
     OBJECTIVE,
     PRODUCT,
     PROSPECTS,
@@ -48,8 +45,6 @@ from tests.test_engine_v2 import (
     _config,
     _ctx,
     _inputs,
-    _kavach,
-    _kavach_ctx,
     _service,
 )
 
@@ -61,8 +56,8 @@ PRESSURE_LINE = "30+ years of expertise in high pressure water jetting systems"
 ADDRESS = "Plot No. 45, GIDC Estate, Vatva, Ahmedabad, Gujarat 382445, India"
 
 
-def test_prompt_version_is_e2_5() -> None:
-    assert ENGINE_V2_PROMPT_VERSION == "e2-5"
+def test_prompt_version_is_e2_6() -> None:
+    assert ENGINE_V2_PROMPT_VERSION == "e2-6"
 
 
 # -- C: concrete lead facts ----------------------------------------------------
@@ -148,37 +143,7 @@ def _dry_rows(ids: list[str]) -> list[dict]:
     )
 
 
-# -- C: buyers, search and question -------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "buyers",
-    [
-        "buyers of precision engineering solutions",
-        "manufacturers seeking innovative solutions",
-        "manufacturers",
-    ],
-)
-def test_vague_their_buyers_is_a_hard_problem(buyers: str) -> None:
-    check = check_draft(_kavach(buyers=buyers), _kavach_ctx())
-    assert "vague_buyers" in check.codes, check.hard
-
-
-def test_a_specific_buyer_type_passes() -> None:
-    assert check_draft(_kavach(buyers="factories"), _kavach_ctx()).hard == ()
-
-
-def test_an_own_industry_search_is_a_hard_problem() -> None:
-    body = [
-        *KAVACH_BODY[:2],
-        'With QuickICP, you type "manufacturers in industrial machinery in Pune" '
-        "and get the names.",
-        KAVACH_BODY[3],
-    ]
-    ctx = _kavach_ctx()
-    ctx = CheckContext(**{**ctx.__dict__, "own_industry": ("industrial", "machinery")})
-    check = check_draft(_kavach(body, buyers="factories"), ctx)
-    assert "own_industry_buyers" in check.codes, check.hard
+# -- C: search and question -------------------------------------------
 
 
 def test_the_real_place_contradiction_is_a_hard_problem() -> None:
@@ -190,7 +155,7 @@ def test_the_real_place_contradiction_is_a_hard_problem() -> None:
         "and get names.",
         "Which city outside Gujarat would you like to reach first?",
     ]
-    ctx = _ctx(fact="We supply 14 OEMs across India.", city="Ahmedabad")
+    ctx = _ctx(fact="We supply 14 OEMs across India.")
     codes = {c for c, _ in hard_problems(body, ctx)}
     assert "search_contradicts_question" in codes
     fine = [*body[:3], "Which city would you like to reach first?"]
@@ -198,13 +163,6 @@ def test_the_real_place_contradiction_is_a_hard_problem() -> None:
     for word in ("beyond", "other than", "apart from"):
         q = [*body[:3], f"Which city {word} Gujarat comes next?"]
         assert "search_contradicts_question" in {c for c, _ in hard_problems(q, ctx)}
-
-
-def test_the_writer_prompt_says_the_new_rules() -> None:
-    assert (
-        "never says outside, beyond, other than or apart from" in WRITER_SYSTEM_PROMPT
-    )
-    assert "one specific customer type" in WRITER_SYSTEM_PROMPT
 
 
 # -- B: which approved email ---------------------------------------------------

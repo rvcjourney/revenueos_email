@@ -446,7 +446,10 @@ class GenerationRunner:
             self._finalize(workspace_id, item, outcome, summary)
             if outcome.kind == "GENERATED" and self._recent is not None:
                 self._recent.insert(
-                    0, recent_from(outcome.subject, html_to_text(outcome.body_html))
+                    0,
+                    recent_from(
+                        outcome.subject, html_to_text(outcome.body_html), outcome.tags
+                    ),
                 )
 
     def _recent_emails(self, workspace_id: UUID) -> tuple[RecentEmail, ...]:
@@ -457,6 +460,7 @@ class GenerationRunner:
                 recent_from(
                     str(r["content_subject"]),
                     html_to_text(str(r["content_body_html"] or "")),
+                    r["tags"],
                 )
                 for r in rows
             ]

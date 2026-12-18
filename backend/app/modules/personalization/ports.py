@@ -38,11 +38,15 @@ class PreviousEmail:
 @dataclass(frozen=True)
 class RecentEmail:
     """An email already written in this workspace (or this batch), for engine
-    v2's similarity check (E2): its subject, opening sentence and body text."""
+    v2's similarity check (E2): its subject, opening sentence and body text;
+    E2-6: the first email template it used and a hash of its company (tags), so
+    templates rotate and colleagues at one company get different ones."""
 
     subject: str
     opening: str
     body: str
+    template_key: str | None = None
+    company_key: str | None = None
 
 
 @dataclass(frozen=True)

@@ -1087,17 +1087,20 @@ class PersonalizationRepository:
     def recent_emails(
         self, *, workspace_id: UUID, limit: int = 50
     ) -> list[RowMapping]:
-        """The workspace's latest model-written campaign emails (subject, body),
-        for engine v2's similarity check."""
+        """The workspace's latest model-written campaign emails (subject, body,
+        generation tags), for engine v2's similarity check and its first email
+        template rotation (template_key, company_key in the tags)."""
         return list(
             self.session.execute(
                 text(
                     """
-                    SELECT content_subject, content_body_html
-                    FROM messages
-                    WHERE workspace_id = :workspace_id AND purpose = 'CAMPAIGN'
-                      AND renderer_version = 2 AND content_subject IS NOT NULL
-                    ORDER BY created_at DESC
+                    SELECT m.content_subject, m.content_body_html, g.tags
+                    FROM messages m
+                    LEFT JOIN message_generations g
+                      ON g.workspace_id = m.workspace_id AND g.message_id = m.id
+                    WHERE m.workspace_id = :workspace_id AND m.purpose = 'CAMPAIGN'
+                      AND m.renderer_version = 2 AND m.content_subject IS NOT NULL
+                    ORDER BY m.created_at DESC
                     LIMIT :limit
                     """
                 ),

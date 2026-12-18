@@ -340,7 +340,9 @@ class TestCampaignTypeAndObjective:
             ).fetchone() == ("z",)
 
     @pytest.mark.parametrize(
-        "value", ['"a string"', "[1,2]", '{"k":"' + "x" * 17000 + '"}']
+        "value",
+        ['"a string"', "[1,2]", '{"k":"' + "x" * 33000 + '"}'],
+        ids=["string", "array", "over_32768"],  # a long id breaks Windows env vars
     )
     def test_objective_must_be_a_bounded_json_object(self, uri, su, value) -> None:
         w = seed_world(su, running=False, enroll_first=False)

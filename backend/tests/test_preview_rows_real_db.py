@@ -11,6 +11,7 @@ batch failed as generation_unavailable.
 # ruff: noqa: E402, E501 -- imports follow importorskip; long lines are SQL.
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -510,7 +511,7 @@ def test_follow_ups_are_approved_emails_never_repeated_in_samples(
     model = ScriptedModel()
     _run_batch(session_factory, w, batch, model)
     rows = _previews(su, batch)
-    assert model.count("email_v2") == 1  # only the RICH person's email 1
+    assert model.count("first_email_blanks") == 1  # only the RICH person's email 1
     for member in w.member_ids:
         tags = [rows[(member, p)][4] for p in (1, 3, 5)]
         assert all(rows[(member, p)][0] == "OK" for p in (1, 3, 5))
@@ -575,3 +576,65 @@ def test_v2_samples_and_emails_have_no_preheader(session_factory, su) -> None:
     bodies = [v[2] for v in _previews(su, batch).values()]
     assert len(bodies) == 6 and not any("Grow your dealer" in b for b in bodies)
     assert not any("display:none" in b.replace(" ", "") for b in bodies)
+
+
+# -- E2-6: email 1 from an approved template, the same in samples and sending ----
+
+
+def test_a_sample_and_the_real_email_1_are_the_same_template_email(
+    session_factory, su
+) -> None:
+    site = "https://a.example.in"
+    w, batch, _ = _seed_batch(su, "v2", [site], recent=False)
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    sample = _previews(su, batch)[(w.member_ids[0], 1)]
+    summary, (state, tags), (_, subject, body, _) = _run_send(
+        session_factory, su, config=V2_CONFIG, website=site
+    )
+
+    assert sample[0] == "OK" and state == "SUCCEEDED", (sample, summary)
+    assert sample[4]["template_key"] == tags["template_key"] == "3A"
+    # The same email; only the greeting's first name differs between the worlds.
+    assert sample[1] == subject
+    assert sample[2].split("</p>", 1)[1] == body.split("</p>", 1)[1]
+    assert sample[4]["blanks"] == tags["blanks"]
+
+
+def test_templates_rotate_and_a_colleague_gets_another_one_from_the_db(
+    session_factory, su
+) -> None:
+    from app.modules.personalization.first_email import company_key
+
+    w, batch, _ = _seed_batch(su, "v2", ["https://a.example.in"])
+    # The workspace's earlier email (renderer 2) was template 3A for a colleague
+    # at the same company: its generation's tags say so.
+    older, enrollment = su.execute(
+        "SELECT id, enrollment_id FROM messages"
+        " WHERE workspace_id = %s AND content_subject = 'An older email'",
+        [w.ws],
+    ).fetchone()
+    su.execute("SET session_replication_role = replica")
+    su.execute(
+        """INSERT INTO message_generations (id, workspace_id, campaign_id, sequence_id,
+               step_id, enrollment_id, message_id, state, max_attempts,
+               next_attempt_at, tags)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,'PENDING',3, now(), %s::jsonb)""",
+        [
+            uuid.uuid4(),
+            w.ws,
+            w.campaign_id,
+            w.sequence_id,
+            w.step1,
+            enrollment,
+            older,
+            json.dumps(
+                {"template_key": "3A", "company_key": company_key(PERSON["company"])}
+            ),
+        ],
+    )
+    su.execute("SET session_replication_role = origin")
+    _run_batch(session_factory, w, batch, ScriptedModel())
+    sample = _previews(su, batch)[(w.member_ids[0], 1)]
+
+    assert sample[0] == "OK", sample
+    assert sample[4]["template_key"] == "3B"  # 3A: used last, and by a colleague

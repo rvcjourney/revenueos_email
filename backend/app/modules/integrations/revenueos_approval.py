@@ -61,6 +61,8 @@ class RevenueOSSampleOut(BaseModel):
     approved_email_used: bool = False
     approved_why: str | None = None
     rejected_draft_codes: list[str] = Field(default_factory=list)
+    # E2-6: the approved first email template the email was filled from.
+    template_key: str | None = None
 
 
 class RevenueOSSampleEmailOut(BaseModel):
@@ -74,6 +76,7 @@ class RevenueOSSampleEmailOut(BaseModel):
     approved_email_used: bool = False
     approved_why: str | None = None
     rejected_draft_codes: list[str] = Field(default_factory=list)
+    template_key: str | None = None
 
 
 class RevenueOSSampleRecipientOut(BaseModel):
@@ -347,5 +350,12 @@ def _email_out(number: int, item: PreviewItemOut) -> RevenueOSSampleEmailOut:
         approved_why=tags.get("approved_why")
         if tags.get("thin") == "approved"
         else None,
-        rejected_draft_codes=[str(c) for c in tags.get("rejected_draft_codes") or []],
+        # The blanks (E2-6) or the older AI draft (e2-5) the approved email replaced.
+        rejected_draft_codes=[
+            str(c)
+            for c in tags.get("rejected_codes")
+            or tags.get("rejected_draft_codes")
+            or []
+        ],
+        template_key=str(tags["template_key"]) if tags.get("template_key") else None,
     )

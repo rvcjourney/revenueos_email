@@ -394,7 +394,7 @@ class TestConfigSchemaCompatibility:
             PersonalizationConfig.model_validate({**CONFIG, **extra})
 
     def test_size_budget_is_enforced_below_the_database_check(self) -> None:
-        assert MAX_CONFIG_BYTES < 16384
+        assert MAX_CONFIG_BYTES < 32768  # 0053
         url = "https://acme.example/" + "a" * 950
         huge = {
             **CONFIG,
@@ -418,6 +418,19 @@ class TestConfigSchemaCompatibility:
                 "key_messages": ["k" * 150] * 5,
             },
             "brand": {**FULL_BRAND, "logo_url": url, "cta_url": url},
+            "product": {
+                "name": "P",
+                "first_emails": [
+                    {
+                        "key": f"T{i}",
+                        "types": ["REACH"],
+                        "subject": "s",
+                        "search": "q",
+                        "body": "b" * 1400,
+                    }
+                    for i in range(16)
+                ],
+            },
         }
         with pytest.raises(ValidationError, match="too large"):
             PersonalizationConfig.model_validate(huge)

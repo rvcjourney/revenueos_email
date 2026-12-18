@@ -556,5 +556,80 @@
    "level": "THIN",
    "site_match": "UNKNOWN"
   }
+ },
+ {
+  "id": "real-kubota",
+  "note": "E2-6: our lead is Escorts Kubota, the website is Kubota Agricultural Machinery India -> approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Vikram",
+   "last_name": "Sethi",
+   "title": "Head of Sales",
+   "company": "Escorts Kubota Limited",
+   "company_industry": "Machinery",
+   "company_website": "https://kubota-india.co.in",
+   "city": "Faridabad",
+   "state": "Haryana"
+  },
+  "pages": [
+   [
+    "https://kubota-india.co.in/",
+    "<html><head><title>Kubota Agricultural Machinery India | Tractors and harvesters</title></head><body><nav><a href='/about'>About</a></nav><p>Kubota Agricultural Machinery India sells tractors and combine harvesters through 120 dealers in 14 states.</p><p>Kubota Agricultural Machinery India Pvt. Ltd. opened a new parts warehouse in Chennai.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "kurla-city",
+  "note": "E2-6: lead city Kurla -> main_city Mumbai",
+  "step": 1,
+  "person": {
+   "first_name": "Farah",
+   "last_name": "Khan",
+   "title": "Director Sales",
+   "company": "Medline Beds Pvt Ltd",
+   "company_industry": "Medical Devices",
+   "company_website": "https://medlinebeds.in",
+   "city": "Kurla",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://medlinebeds.in/",
+    "<html><head><title>Medline Beds</title></head><body><nav><a href='/about'>About</a></nav><p>Medline Beds serves 340 hospitals with ICU beds and patient trolleys.</p><p>We make motorised hospital beds in our own factory.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "RICH",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "agri-farmers",
+  "note": "E2-6: buyers are farmers -> approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Sunil",
+   "last_name": "Jadhav",
+   "title": "Sales Manager",
+   "company": "GreenDrip Irrigation",
+   "company_industry": "Agriculture",
+   "company_website": "https://greendrip.in",
+   "city": "Jalgaon",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://greendrip.in/",
+    "<html><head><title>GreenDrip Irrigation</title></head><body><nav><a href='/about'>About</a></nav><p>GreenDrip Irrigation supplies drip irrigation kits to 5,000 farmers in Maharashtra.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
  }
 ]

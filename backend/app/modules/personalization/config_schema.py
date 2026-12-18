@@ -53,9 +53,10 @@ Persona = Literal[
 EmailFormat = Literal["TEXT", "HTML"]
 CompanySource = Literal["WEBSITE", "MANUAL"]
 
-# The database CHECK is 16384 bytes of the jsonb text form. Stay well under it so
-# a valid-looking save is never rejected by the database with an opaque error.
-MAX_CONFIG_BYTES = 15_000
+# The database CHECK is 32768 bytes of the jsonb text form (0053; 16384 before).
+# Stay well under it so a valid-looking save is never rejected by the database
+# with an opaque error.
+MAX_CONFIG_BYTES = 30_000
 
 # The fields the per-lead prompt has always received. The company profile, brand
 # kit and email format must never reach that prompt, so its bytes (and
@@ -136,6 +137,38 @@ class ThinEmail(BaseModel):
         return _clean(value)
 
 
+# The lead fact types of the evidence pack (evidence._TYPES).
+FactType = Literal["GROWTH", "REACH", "CUSTOMERS", "SIZE", "OFFERING"]
+# Blanks a first email template may need (engine_v2 first_email.NEEDS).
+FirstEmailNeed = Literal[
+    "customer_count", "new_site", "product", "covered_place", "place"
+]
+
+
+class FirstEmail(BaseModel):
+    """An approved first email (E2-6): code fills its {blanks}, the AI writes only
+    the blanks, never the email. Body paragraphs are separated by new lines."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=20)
+    types: list[FactType] = Field(min_length=1, max_length=5)
+    needs: list[FirstEmailNeed] = Field(default_factory=list, max_length=5)
+    subject: Phrase
+    search: Phrase
+    body: StyleExample
+
+    @field_validator("key", "subject", "search", "body")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        return _clean(value).strip()
+
+
+ShortPhrase = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
+]
+
+
 class ProductData(BaseModel):
     """What the sender's product is and may say (E2, engine v2 only): approved once
     per project on the platform and copied into each campaign's objective by the
@@ -168,6 +201,19 @@ class ProductData(BaseModel):
     # follow-up, fallback); empty = "Regards,\n<product name>". Line breaks
     # allowed; plain text only.
     sign_off: str = Field(default="", max_length=200)
+    # E2-6: email 1 is one of these approved templates; the AI fills its blanks.
+    # Without them email 1 is an approved thin_email.
+    first_emails: list[FirstEmail] = Field(default_factory=list, max_length=16)
+    # The roles a template's {role} may be, and buyer types that are no business.
+    buyer_roles: list[ShortPhrase] = Field(default_factory=list, max_length=30)
+    not_business_buyers: list[ShortPhrase] = Field(default_factory=list, max_length=40)
+
+    @field_validator("first_emails")
+    @classmethod
+    def _unique_keys(cls, value: list[FirstEmail]) -> list[FirstEmail]:
+        if len({e.key for e in value}) != len(value):
+            raise ValueError("first_emails keys must be unique")
+        return value
 
     @field_validator("signup_url")
     @classmethod
@@ -190,7 +236,13 @@ class ProductData(BaseModel):
         return value.strip()
 
     @field_validator(
-        "facts", "approved_claims", "forbidden_claims", "deliverables", "style_examples"
+        "facts",
+        "approved_claims",
+        "forbidden_claims",
+        "deliverables",
+        "style_examples",
+        "buyer_roles",
+        "not_business_buyers",
     )
     @classmethod
     def _statements(cls, value: list[str]) -> list[str]:
@@ -273,7 +325,7 @@ class PersonalizationConfig(BaseModel):
 
 def config_size_bytes(canonical: Mapping[str, Any]) -> int:
     """Size in the database's jsonb text form (", " and ": " separators, raw
-    UTF-8), which is what the 16 KiB CHECK measures."""
+    UTF-8), which is what the 32 KiB CHECK measures (0053)."""
     return len(
         json.dumps(canonical, ensure_ascii=False, separators=(", ", ": ")).encode(
             "utf-8"

@@ -13,16 +13,18 @@ PROMPT_VERSION = "hp-2"
 # checks, style examples; E2c: their_buyers, a code-added link line, approved
 # THIN emails instead of AI variants; E2d: speaker, search shape, thread
 # subject, several THIN emails per persona; E2e: approved follow-ups, concrete
-# lead facts, no preheader). A campaign
+# lead facts, no preheader; E2-6: email 1 is an approved template whose blanks
+# alone the AI writes, checked by code). A campaign
 # runs it only when its stored objective says `"engine": "v2"`, so the version
 # is part of that campaign's approval digest and v1 approvals stay as they are.
-ENGINE_V2_PROMPT_VERSION = "e2-5"
+ENGINE_V2_PROMPT_VERSION = "e2-6"
 
 
 def prompt_version_for(config: object) -> str:
     """The prompt version a stored objective (canonical dict) generates with."""
     engine = config.get("engine") if isinstance(config, dict) else None
     return ENGINE_V2_PROMPT_VERSION if engine == "v2" else PROMPT_VERSION
+
 
 # messages.renderer_version for content written by the model. Standard
 # mail-merge content (and the thin-context reference fallback) stays 1.

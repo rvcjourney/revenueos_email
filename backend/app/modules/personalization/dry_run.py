@@ -1,9 +1,11 @@
 """Email engine dry run (E1b, E2): writes the same fixture emails offline with
 engine v1 (hp-2 writer, validator, one rewrite, then the judge on email 1 for
-comparison) and engine v2 (one code-picked fact and angle, short writer, hard and
-soft checks, one rewrite, fallback; the judge only with --judge), side by side,
-with the evidence used and the real cost of every call in rupees. v2 prints every
-draft in full (5 subjects, body, codes) after each email. No database, no
+comparison) and engine v2 (E2-6: one code-picked fact, one AI call for the
+blanks of an approved first email template, hard checks, one retry, then an
+approved email), side by side, with the evidence used and the real cost of every
+call in rupees. v2 prints every attempt in full (blanks, template, email,
+problems) after each email, and at the end one fully filled example of every
+first email template (from blanks already paid for: no extra call). No database, no
 sending, no web fetch: only the model calls cost money, and each engine stops at
 --max-rs.
 
@@ -35,6 +37,7 @@ from app.modules.personalization.context_builder import build_context
 from app.modules.personalization.cost import MICROS_PER_RUPEE
 from app.modules.personalization.engine_v2 import EngineV2, recent_from
 from app.modules.personalization.evidence import build_pack, extract_blocks
+from app.modules.personalization.first_email import fill, fillable, values_of
 from app.modules.personalization.judge import PASS_MARK, judge_email
 from app.modules.personalization.ports import (
     ModelError,
@@ -237,7 +240,8 @@ def run_v2(
     """Engine v2 over the fixtures, through the same service entry point as live
     sending (PersonalizationService.attempt). The batch's own emails feed the
     similarity check, as in a live chunk. Every draft (rejected ones too) is kept
-    in the row and, with `echo` (print), shown in full after each email."""
+    in the row and, with `echo` (print), shown in full after each email. Each
+    run's accepted blanks are kept (row["_fills"]) for template_examples."""
     research = _PageResearch()
     service = PersonalizationService(
         model=model, research=research, min_facts=1, engine_v2=engine
@@ -273,7 +277,8 @@ def run_v2(
             outcome = service.attempt(inputs)
         except ModelError as exc:
             row.update(
-                error=f"writer: {exc.code or type(exc).__name__}", drafts=engine.trace
+                error=f"v2: {exc.code or type(exc).__name__}",
+                drafts=_clean(engine.trace),
             )
             if echo:
                 echo(f"[{n}/{len(prospects)}] {p['id']}: ERROR {row['error']}")
@@ -281,19 +286,18 @@ def run_v2(
         tags = dict(outcome.tags or {})
         body_text = html_to_text(outcome.body_html)
         if outcome.kind == "GENERATED":
-            recent.insert(0, recent_from(outcome.subject, body_text))
+            recent.insert(0, recent_from(outcome.subject, body_text, tags))
             why = tags.get("approved_why")
             row["path"] = (
-                "approved thin email"
+                f"template {tags['template_key']}"
+                + (" after 1 retry" if tags.get("rewrites") else "")
+                if tags.get("template_key")
+                else "approved thin email"
                 if why == "thin"
                 else "approved follow-up"
                 if why == "follow_up"
-                else "approved email, draft rejected: "
-                + ",".join(tags.get("rejected_draft_codes") or [])
-                if why == "draft_rejected"
-                else "written after 1 rewrite"
-                if tags.get("rewrites")
-                else "written"
+                else f"approved email ({why}): "
+                + ",".join(tags.get("rejected_codes") or [])
             )
         else:
             row["path"] = "segment email: " + ",".join(
@@ -313,13 +317,44 @@ def run_v2(
             angle=outcome.angle,
             tags=tags,
             cost_rs=_rs(outcome.cost_micros),
-            drafts=engine.trace,
+            drafts=_clean(engine.trace),
+            _fills=[d["ctx"] for d in engine.trace if d.get("ctx") is not None],
         )
-        if tags.get("judge") and "total" in tags["judge"]:
-            row["judge"] = tags["judge"]
         if echo:
             echo(show_row(n, len(prospects), row, spent))
     return rows
+
+
+def _clean(trace: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    """The trace without the FillContext objects (not JSON)."""
+    return [{k: v for k, v in d.items() if k != "ctx"} for d in trace or ()]
+
+
+def template_examples(
+    rows: Sequence[Mapping[str, Any]], templates: Sequence[Any]
+) -> list[str]:
+    """One fully filled example per first email template: the first accepted
+    blanks of this run that fit it, its own fact type first (no AI call). A
+    template no run's blanks fit says so."""
+    fills = [f for r in rows for f in r.get("_fills") or ()]
+    out: list[str] = []
+    for t in templates:
+        example = None
+        # Blanks of a fact of the template's own type first.
+        for blanks, ctx in sorted(fills, key=lambda f: f[1].fact_type not in t.types):
+            values = values_of(blanks, ctx)
+            if fillable(t, values):
+                example = (ctx.company, fill(t, values))
+                break
+        out.append("=" * 78)
+        if example is None:
+            out.append(f"template {t.key}: no blanks of this run fit it")
+            continue
+        company, (subject, paragraphs) = example
+        out.append(f"template {t.key} ({', '.join(t.types)}) for {company}")
+        out.append(f"Subject: {subject}")
+        out += [f"  {p}" for p in paragraphs]
+    return out
 
 
 def as_sent(subject: str, body_html: str) -> str:
@@ -333,7 +368,8 @@ def as_sent(subject: str, body_html: str) -> str:
 
 
 def show_row(n: int, total: int, row: Mapping[str, Any], spent_micros: int) -> str:
-    """One email in full: progress, every draft (5 subjects, body, codes), result."""
+    """One email in full: progress, every attempt (blanks, template, email,
+    problems), result."""
     tags = row.get("tags") or {}
     lines = [
         "=" * 78,
@@ -345,12 +381,12 @@ def show_row(n: int, total: int, row: Mapping[str, Any], spent_micros: int) -> s
     if row.get("evidence"):
         lines.append(f"evidence: {row['evidence']}")
     for d in row.get("drafts") or []:
-        lines.append(f"--- {d['draft']} | angle {d['angle']} | score {d['score']}")
-        lines += [f"  subject [{s['type']}] {s['text']}" for s in d["subjects"]]
-        lines.append(f"  chosen subject: {d['chosen_subject'] or '-'}")
-        lines += [f"  | {line}" for line in d["body"].split("\n")]
-        lines.append(f"  hard: {'; '.join(d['hard']) or 'none'}")
-        lines.append(f"  soft: {', '.join(d['soft']) or 'none'}")
+        lines.append(f"--- {d['attempt']} | template {d.get('template') or '-'}")
+        for name, value in (d.get("blanks") or {}).items():
+            lines.append(f"  {name}: {value}")
+        lines.append(f"  subject: {d.get('subject') or '-'}")
+        lines += [f"  | {line}" for line in (d.get("body") or "").split("\n")]
+        lines.append(f"  problems: {'; '.join(d['problems']) or 'none'}")
     lines.append(f">>> {row.get('kind')}: {row.get('subject')}")
     if row.get("sent"):
         lines.append(">>> as sent:")
@@ -372,10 +408,11 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "approved_follow_up": sum(
             1 for r in done if r.get("path") == "approved follow-up"
         ),
-        "approved_after_rejected_draft": sum(
-            1
-            for r in done
-            if str(r.get("path", "")).startswith("approved email, draft")
+        "template": sum(
+            1 for r in done if str(r.get("path", "")).startswith("template")
+        ),
+        "approved_after_rejected_blanks": sum(
+            1 for r in done if str(r.get("path", "")).startswith("approved email (")
         ),
         "fallback": len(done) - written,
         "total_rs": round(total, 6),
@@ -403,12 +440,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--judge-model", help="default: the v2 judge model setting")
     parser.add_argument("--limit", type=int, help="only the first N fixtures")
     parser.add_argument(
-        "--judge", action="store_true", help="v2: run the judge too (logged only)"
-    )
-    parser.add_argument(
         "--writer-max-tokens",
         type=int,
-        help="v2 writer output cap (default: the setting)",
+        help="v2 blanks call output cap (default: the setting)",
     )
     parser.add_argument(
         "--check-models",
@@ -488,10 +522,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             engine = EngineV2(
                 writer_model=v2_writer,
                 judge_model=judge_model,
-                pass_mark=args.pass_mark,
                 writer_max_tokens=args.writer_max_tokens
                 or settings.personalization_v2_writer_max_output_tokens,
-                judge_enabled=args.judge,
                 body_words=(
                     settings.personalization_v2_body_min_words,
                     settings.personalization_v2_body_max_words,
@@ -509,6 +541,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_rs=args.max_rs,
                 echo=lambda line: print(line, flush=True),
             )
+            config = PersonalizationConfig.model_validate(
+                {**product["objective"], "engine": "v2"}
+            )
+            templates = config.product.first_emails if config.product else []
+            print("\n".join(template_examples(rows, templates)))
+            for r in rows:
+                r.pop("_fills", None)
             report["v2"] = {
                 "models": {
                     "writer": v2_writer,

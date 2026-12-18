@@ -99,9 +99,7 @@ def build_service(
         engine_v2=EngineV2(
             writer_model=writer,
             judge_model=judge,
-            pass_mark=settings.personalization_v2_pass_mark,
             writer_max_tokens=settings.personalization_v2_writer_max_output_tokens,
-            judge_enabled=settings.personalization_v2_judge_enabled,
             body_words=(
                 settings.personalization_v2_body_min_words,
                 settings.personalization_v2_body_max_words,

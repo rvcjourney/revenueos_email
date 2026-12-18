@@ -122,6 +122,7 @@ class PreviewRunner:
                 recent_from(
                     str(r["content_subject"]),
                     html_to_text(str(r["content_body_html"] or "")),
+                    r["tags"],
                 )
                 for r in recent_rows
             ]
@@ -178,7 +179,10 @@ class PreviewRunner:
                 continue
             if outcome.kind == "GENERATED" and objective.engine == "v2":
                 recent.insert(
-                    0, recent_from(outcome.subject, html_to_text(outcome.body_html))
+                    0,
+                    recent_from(
+                        outcome.subject, html_to_text(outcome.body_html), outcome.tags
+                    ),
                 )
             chain[member] = PreviousEmail(
                 subject=outcome.subject,
