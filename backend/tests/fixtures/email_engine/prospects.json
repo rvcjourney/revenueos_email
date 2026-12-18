@@ -731,5 +731,300 @@
    "level": "BASIC",
    "site_match": "MATCH"
   }
+ },
+ {
+  "id": "live-cranedge",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Ravi",
+   "last_name": "Kumar",
+   "title": "Director",
+   "company": "Cranedge",
+   "company_industry": "Industrial Services",
+   "company_website": "https://cranedge.com",
+   "city": "Bengaluru",
+   "state": "Karnataka"
+  },
+  "pages": [
+   [
+    "https://cranedge.com/",
+    "<html><head><title>Cranedge</title></head><body><nav><a href='/about'>About</a></nav><p>Cranedge is a professional EOT crane maintenance service provider company dedicated to providing complete aftersales services for a range of material handling equipment.</p><p>Cranedge is a team of over 200 specialists.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "RICH",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-ideas-design",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Neha",
+   "last_name": "Bansal",
+   "title": "Director",
+   "company": "Ideas Design Solutions",
+   "company_industry": "Software",
+   "company_website": "https://idspl.com",
+   "city": "Chandigarh",
+   "state": "Chandigarh"
+  },
+  "pages": [
+   [
+    "https://idspl.com/",
+    "<html><head><title>Ideas Design Solutions</title></head><body><nav><a href='/about'>About</a></nav><p>IDSPL is an authorized SOLIDWORKS reseller in India, providing 3D CAD, simulation, PDM, training and engineering solutions since 1997.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-pressurejet",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Kiran",
+   "last_name": "Shah",
+   "title": "Director",
+   "company": "PressureJet Systems",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://pressurejetsystems.com",
+   "city": "Ahmedabad",
+   "state": "Gujarat"
+  },
+  "pages": [
+   [
+    "https://pressurejetsystems.com/",
+    "<html><head><title>PressureJet Systems</title></head><body><nav><a href='/about'>About</a></nav><p>Our Plunger Pumps are available up to 1,400 Bar.</p><p>Every PressureJet pump system is engineered for uncompromising reliability.</p><p>High Pressure Triplex Plunger Pumps and Custom Systems for every industrial application.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-aesseal",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Sameer",
+   "last_name": "Joshi",
+   "title": "Director",
+   "company": "AESSEAL India",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://aesseal.in",
+   "city": "Pune",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://aesseal.in/",
+    "<html><head><title>AESSEAL India</title></head><body><nav><a href='/about'>About</a></nav><p>A specialist in the design and manufacture of mechanical seals and support systems. Our mechanical seals are used in a wide range of pumps and rotating equipment worldwide.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-elanpro",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Rahul",
+   "last_name": "Mehta",
+   "title": "Director",
+   "company": "Elanpro",
+   "company_industry": "Refrigeration",
+   "company_website": "https://elanpro.net",
+   "city": "Gurugram",
+   "state": "Haryana"
+  },
+  "pages": [
+   [
+    "https://elanpro.net/",
+    "<html><head><title>Elanpro</title></head><body><nav><a href='/about'>About</a></nav><p>Elanpro builds energy-efficient commercial refrigeration for hotels, restaurants, QSR, retail and pharma, pan-India service since 2009.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-harikrushna",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Jignesh",
+   "last_name": "Patel",
+   "title": "Director",
+   "company": "Harikrushna Machines",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://harikrushnamachines.com",
+   "city": "Ahmedabad",
+   "state": "Gujarat"
+  },
+  "pages": [
+   [
+    "https://harikrushnamachines.com/",
+    "<html><head><title>Harikrushna Machines</title></head><body><nav><a href='/about'>About</a></nav><p>Complete Liquid Processing &amp; Liquid Packaging Solutions for Beverages, Chemicals, Cosmetics, Dairy, Distilleries, Oil, Food, Paints, Pharmaceuticals, &amp; Pesticides Industries</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-proarc",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Anil",
+   "last_name": "Deshmukh",
+   "title": "Director",
+   "company": "ProArc Welding & Cutting Systems",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://proarc.co.in",
+   "city": "Pune",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://proarc.co.in/",
+    "<html><head><title>ProArc Welding &amp; Cutting Systems</title></head><body><nav><a href='/about'>About</a></nav><p>Established in 1991, ProArc is India's leading manufacturer of CNC Plasma and laser Cutting Machines serving 2000+ customers globally.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-siddheshwar",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Prakash",
+   "last_name": "Kulkarni",
+   "title": "Director",
+   "company": "Siddheshwar Industries",
+   "company_industry": "Automotive",
+   "company_website": "https://siddheshwarindustries.com",
+   "city": "Pune",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://siddheshwarindustries.com/",
+    "<html><head><title>Siddheshwar Industries</title></head><body><nav><a href='/about'>About</a></nav><p>Hitech Gear Manufacturing Machines &amp; Testing Equipments. Manufacturing of Precision Auto Components.</p><p>One of India's fastest growing company in quality forgings, castings and critical machined components.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-twin-engineers",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Vikas",
+   "last_name": "Sharma",
+   "title": "Director",
+   "company": "Twin Engineers",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://twinengineers.com",
+   "city": "Gurugram",
+   "state": "Haryana"
+  },
+  "pages": [
+   [
+    "https://twinengineers.com/",
+    "<html><head><title>Twin Engineers</title></head><body><nav><a href='/about'>About</a></nav><p>PU, Epoxy Resin Mixing Machine, Adhesive and Glue Dispensing Machine, Electronic Potting, Meter Mix Dispense Machine Manufacturer in India.</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-uttam-tools",
+  "note": "real lead (e2-8): website lines as fetched",
+  "step": 1,
+  "person": {
+   "first_name": "Mahesh",
+   "last_name": "Pawar",
+   "title": "Director",
+   "company": "Uttam Tools India",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://uttamtools.com",
+   "city": "Pune",
+   "state": "Maharashtra"
+  },
+  "pages": [
+   [
+    "https://uttamtools.com/",
+    "<html><head><title>Uttam Tools India</title></head><body><nav><a href='/about'>About</a></nav><p>We are the noted manufacturer and exporter of Carbide Tipped &amp; H.S.S. Cutting Tools such as Industrial Step Drills. These are extensively used in Automobile, Aircraft...</p><footer>Copyright 2026 All rights reserved</footer></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "BASIC",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-anemo-prime",
+  "note": "real lead (e2-8): website error, no text -> approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Rohan",
+   "last_name": "Gupta",
+   "title": "Director",
+   "company": "Anemo Prime",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://anemoprime.com",
+   "city": "Gurugram",
+   "state": "Haryana"
+  },
+  "pages": [
+   [
+    "https://anemoprime.com/",
+    "<html><head><title>500 Internal Server Error</title></head><body></body></html>"
+   ]
+  ],
+  "expect": {
+   "level": "THIN",
+   "site_match": "MATCH"
+  }
+ },
+ {
+  "id": "live-silasers",
+  "note": "real lead (e2-8): website blocked -> approved email",
+  "step": 1,
+  "person": {
+   "first_name": "Sunil",
+   "last_name": "Arora",
+   "title": "Director",
+   "company": "SILASERS",
+   "company_industry": "Industrial Machinery",
+   "company_website": "https://silasers.com",
+   "city": "New Delhi",
+   "state": "Delhi"
+  },
+  "pages": [],
+  "expect": {
+   "level": "THIN",
+   "site_match": "UNKNOWN"
+  }
  }
 ]

@@ -288,21 +288,12 @@ def _medline(**changes) -> Blanks:
         ({"fact": "Medline Beds serves 340 hospitals in Mumbai."}, "fact_name"),
         ({"fact": "Medline Beds serves 340 hospitals and clinics."}, "fact_meaning"),
         ({"fact": "Medline Beds serves more than 340 hospitals."}, "fact_qualifier"),
-        ({"customer_count": "1,200"}, "count_not_customers"),
         ({"buyers": "large private multi specialty hospitals"}, "buyers_shape"),
         ({"buyers": "households", "buyer": "household"}, "buyers_not_business"),
         ({"buyers": "companies", "buyer": "company"}, "buyers_generic"),
         ({"buyers": "manufacturers", "buyer": "manufacturer"}, "buyers_generic"),
         ({"buyers": "medical device makers"}, "buyers_own_industry"),
-        (
-            {"buyers": "cement plants", "buyer": "cement plant"},
-            "buyers_not_in_evidence",
-        ),
         ({"role": "CEOs"}, "role_not_allowed"),
-        ({"product": "ventilators"}, "product_not_in_evidence"),
-        ({"product": "ICU beds and patient trolleys"}, "product_not_in_evidence"),
-        ({"new_site": "new Nagpur plant"}, "new_site_not_in_evidence"),
-        ({"new_site": "hospital beds"}, "new_site_not_new"),
     ],
 )
 def test_each_check_on_the_blanks(changes: dict, code: str) -> None:
@@ -423,13 +414,31 @@ def test_1200_machines_installed_never_gets_a_customers_template() -> None:
     assert outcome.tags["rewrites"] == 0 and "rejected_codes" not in outcome.tags
 
 
-def test_buyers_may_be_inferred_only_for_offering_and_size_facts() -> None:
+def test_optional_blanks_that_fail_are_emptied_never_rejected() -> None:
+    # e2-8: product, new_site and customer_count are emptied and noted.
+    for changes, code, blank in (
+        ({"customer_count": "1,200"}, "count_not_customers", "customer_count"),
+        ({"product": "ventilators"}, "product_not_in_evidence", "product"),
+        (
+            {"product": "ICU beds and patient trolleys"},
+            "product_not_in_evidence",
+            "product",
+        ),
+        ({"new_site": "new Nagpur plant"}, "new_site_not_in_evidence", "new_site"),
+        ({"new_site": "hospital beds"}, "new_site_not_new", "new_site"),
+    ):
+        built = build(_medline(**changes), MEDLINE, TEMPLATES, ())
+        assert code not in built.codes and set(built.codes) <= {"no_template"}
+        assert code in built.dropped and getattr(built.blanks, blank) == "", changes
+
+
+def test_buyers_may_be_inferred_for_any_fact_type() -> None:
     inferred = Blanks(
         **{**NIRMAL_BLANKS.as_tags(), "buyers": "dairy plants", "buyer": "dairy plant"}
     )
-    assert "buyers_not_in_evidence" not in _codes(inferred, NIRMAL)
+    assert _codes(inferred, NIRMAL) == set()
     reach = FillContext(**{**NIRMAL.__dict__, "fact_type": "REACH"})
-    assert "buyers_not_in_evidence" in _codes(inferred, reach)
+    assert _codes(inferred, reach) == set()
 
 
 def test_farmers_are_no_business_buyers_and_get_an_approved_email() -> None:

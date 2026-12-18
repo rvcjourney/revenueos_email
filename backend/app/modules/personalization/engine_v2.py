@@ -98,8 +98,11 @@ FACT_ORDER = (
     "CUSTOMERS",
     "REACH",
     "CUSTOMERS_NO_COUNT",
-    "SIZE",
+    # e2-8: the product line before SIZE; a SIZE or OFFERING line that names no
+    # product ("a team of over 200 specialists") last.
     "OFFERING",
+    "SIZE",
+    "NO_PRODUCT",
 )
 THIN_ANGLE = "thin-persona"
 TEMPLATE_ANGLE = "first-template"  # email 1 from an approved template (E2-6)
@@ -399,6 +402,7 @@ def third_person(text: str, company: str) -> str:
 
 def pick_fact(facts: Sequence[EvidenceFact]) -> EvidenceFact | None:
     """The one fact to write from: the most useful type, then the best score."""
+    from app.modules.personalization.evidence import names_product
     from app.modules.personalization.first_email import has_customer_count
 
     order = {t: i for i, t in enumerate(FACT_ORDER)}
@@ -406,6 +410,8 @@ def pick_fact(facts: Sequence[EvidenceFact]) -> EvidenceFact | None:
     def kind(f: EvidenceFact) -> str:
         if f.type == "CUSTOMERS" and not has_customer_count(f.text):
             return "CUSTOMERS_NO_COUNT"
+        if f.type in ("SIZE", "OFFERING") and not names_product(f.text):
+            return "NO_PRODUCT"
         return f.type
 
     return min(
@@ -1164,6 +1170,8 @@ class EngineV2:
                         **usage(),
                     )
                 tags["blanks"] = built.blanks.as_tags()
+                if built.dropped:
+                    tags["dropped_blanks"] = list(built.dropped)
                 if built.problems:
                     tags["rejected_codes"] = built.codes[:12]
                     chosen = approved("blanks_rejected")
@@ -1293,8 +1301,9 @@ class EngineV2:
                         "subject": built.subject,
                         "body": "\n".join(built.paragraphs),
                         "problems": [f"{c}: {d}" for c, d in built.problems],
+                        "dropped": list(built.dropped),
                         # The dry run's template examples reuse accepted blanks.
-                        "ctx": None if built.problems else (blanks, ctx),
+                        "ctx": None if built.problems else (built.blanks, ctx),
                     }
                 )
             return built
@@ -1305,8 +1314,9 @@ class EngineV2:
             tags["timeouts"] = 1
             built = ask(None)  # a second timeout falls back
         tags["rewrites"] = 0
-        # No clear buyer type: asking again only invites a guess.
-        if built.problems and inputs.allow_rewrite and NO_BUYER not in built.codes:
+        # An empty buyer gets its retry too, unless the product is for consumers.
+        consumers = NO_BUYER in built.codes and bool(built.blanks.for_consumers)
+        if built.problems and inputs.allow_rewrite and not consumers:
             tags["rewrites"] = 1
             fix = {
                 "blanks": built.blanks.as_tags(),

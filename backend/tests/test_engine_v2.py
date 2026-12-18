@@ -763,7 +763,7 @@ def test_dry_run_v2_over_every_fixture_offline() -> None:
         echo=printed.append,
     )
     total = len(PROSPECTS)
-    assert total == 30 and len(rows) == total and all("cost_rs" in r for r in rows)
+    assert total == 42 and len(rows) == total and all("cost_rs" in r for r in rows)
     by_id = {r["id"]: r for r in rows}
     for p in PROSPECTS:
         assert by_id[p["id"]]["evidence_level"] == p["expect"]["level"], p["id"]
@@ -774,7 +774,7 @@ def test_dry_run_v2_over_every_fixture_offline() -> None:
     # Every attempt is kept and printed in full, with progress.
     assert all(r["drafts"] for r in rows)
     assert len(printed) == total and printed[0].startswith("=" * 78)
-    assert "[1/30] rich-auto-parts" in printed[0] and "  buyers: " in printed[0]
+    assert "[1/42] rich-auto-parts" in printed[0] and "  buyers: " in printed[0]
     assert "problems: none" in printed[0]
     # THIN evidence: the approved email for the persona, no AI, no fake fact.
     thin = [r for r in rows if r["evidence_level"] == "THIN"]

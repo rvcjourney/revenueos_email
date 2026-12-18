@@ -56,8 +56,8 @@ PRESSURE_LINE = "30+ years of expertise in high pressure water jetting systems"
 ADDRESS = "Plot No. 45, GIDC Estate, Vatva, Ahmedabad, Gujarat 382445, India"
 
 
-def test_prompt_version_is_e2_7() -> None:
-    assert ENGINE_V2_PROMPT_VERSION == "e2-7"
+def test_prompt_version_is_e2_8() -> None:
+    assert ENGINE_V2_PROMPT_VERSION == "e2-8"
 
 
 # -- C: concrete lead facts ----------------------------------------------------

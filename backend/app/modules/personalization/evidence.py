@@ -90,7 +90,8 @@ _TYPES: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
         "size and track record",
         2,
         re.compile(
-            r"since \d{4}|established|founded|\d+\+? ?(years|employees|staff|people)|"
+            r"since \d{4}|established|founded|"
+            r"\d+\+? ?(years|employees|staff|people|specialists|engineers|experts)|"
             r"turnover|crore|capacity|sq\.? ?ft|plants?\b|fleet",
             re.IGNORECASE,
         ),
@@ -100,9 +101,9 @@ _TYPES: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
         "what they sell",
         2,
         re.compile(
-            r"manufactur\w*|\bmakes?\b|produc\w*|suppl(y|ies|ier)\w*|provid\w*|offer\w*|"
+            r"manufactur\w*|\bmakes?\b|\bbuilds?\b|produc\w*|suppl(y|ies|ier)\w*|provid\w*|offer\w*|"
             r"solutions|services|range of|design\w*|develop\w*|machines|software|"
-            r"equipment|parts|components",
+            r"equipment|parts|components|available",
             re.IGNORECASE,
         ),
     ),
@@ -150,7 +151,24 @@ _GENERIC_OBJECT = frozenset(
     "your their it them everything certified trained technical support team help "
     "helps transform development expertise experience excellence".split()
 )
+# A maker noun and its product: "manufacturer and exporter of Carbide Tipped
+# tools", "Glue Dispensing Machine Manufacturer" (e2-8: real lines were dropped).
+_MAKER_OF_RE = re.compile(
+    r"\b(?:manufacturers?|exporters?|suppliers?|makers?)(?:\s+and\s+\w+)?\s+of\s+"
+    r"((?:[\w-]+[\s,&]+){0,3}[\w-]+)",
+    re.IGNORECASE,
+)
+_NAMED_MAKER_RE = re.compile(
+    r"((?:[A-Z][\w-]*[\s,]+){0,3}[A-Z][\w-]*)\s+(?:Manufacturers?|Exporters?|"
+    r"Suppliers?|Makers?)\b"
+)
 _SENTENCE_START_RE = re.compile(r"(?:^|[.!?:;]\s+)([A-Za-z][\w&-]*)")
+
+
+def names_product(text: str) -> bool:
+    """The line says what the company makes, supplies or services (the OFFERING
+    words): a type-4 email needs this, a team size alone is not enough (e2-8)."""
+    return bool(_TYPES[-1][3].search(text))
 
 
 def is_address(text: str) -> bool:
@@ -180,6 +198,14 @@ def is_concrete(text: str, company: str = "") -> bool:
         ):
             continue
         if set(re.findall(r"[a-z-]+", m.group(1).lower())) - _GENERIC_OBJECT:
+            return True
+    for m in (*_MAKER_OF_RE.finditer(text), *_NAMED_MAKER_RE.finditer(text)):
+        named = set(re.findall(r"[a-z-]+", m.group(1).lower()))
+        if {
+            w
+            for w in named - _GENERIC_OBJECT - _VAGUE_QUALIFIERS
+            if not _FLUFF_RE.search(w)
+        }:
             return True
     words = re.findall(r"[A-Za-z][\w&-]*", text)
     long_words = [w for w in words if len(w) > 3]
@@ -264,6 +290,10 @@ def site_match(company: str, site_url: str, head_text: str) -> str:
         return "MATCH"
     if any(w in head for w in words):
         return "MATCH"
+    # The name's initials: "IDSPL" for Ideas Design Solutions (Pvt Ltd).
+    initials = "".join(w[0] for w in re.findall(r"[a-z0-9]+", company.lower()))
+    if len(initials) >= 3 and any(w.startswith(initials) for w in (*head, root)):
+        return "MATCH"
     return "MISMATCH"
 
 
@@ -282,7 +312,9 @@ def score_line(text: str, company: str = "") -> tuple[str, str, int] | None:
     kind, use, weight = match
     score = weight + (2 if re.search(r"\d", text) else 0)
     score -= 2 * len(_FLUFF_RE.findall(text))
-    return (kind, use, score) if score > 0 else None
+    # A concrete line with praise in it ranks last but is kept (e2-8: "dedicated"
+    # dropped Cranedge's only product line).
+    return kind, use, max(score, 1)
 
 
 def extra_page_urls(

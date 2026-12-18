@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from app.modules.personalization.engine_v2 import (
@@ -28,7 +28,7 @@ from app.modules.personalization.engine_v2 import (
     _stem,
     short_company,
 )
-from app.modules.personalization.evidence import _FLUFF_RE
+from app.modules.personalization.evidence import _FLUFF_RE, names_product
 from app.modules.personalization.ports import MalformedOutput, RecentEmail
 from app.modules.personalization.text_utils import STOPWORDS
 
@@ -58,8 +58,11 @@ DEFAULT_PERSON_WORDS = (
     "cto",
     "vp",
 )
-# OFFERING and SIZE facts say what they sell, not who buys: buyers may be inferred.
+# The type-4 fact types (4A/4B): their fact must name the product (e2-8).
 INFER_BUYERS = frozenset({"OFFERING", "SIZE"})
+# Templates that need {place} to be a city, never a state (e2-8). shortcut: keyed
+# by the approved templates' keys; add a template flag if the keys change.
+CITY_TEMPLATES = frozenset({"3C", "4A"})
 
 FILL_SYSTEM_PROMPT = """\
 You fill the blanks of an approved cold email; you never write the email. \
@@ -75,20 +78,25 @@ only LEAD_FACT's words: keep each number with the same word after it, keep \
 future LEAD_FACT stays future). No we/our/us, no praise (leading, best, \
 quality, trusted). End with a full stop.
 buyers: who buys from this company: ONE type of business or organisation, \
-plural, at most 3 words ("<type of business>s"). Take it from the evidence; \
-only for an OFFERING or SIZE fact may you infer it, and then only a business \
-that would really buy and use the product in LEAD_FACT. A company type, never a \
-person or job title: never one of buyer_roles, never ending in one of \
-person_words. Never people or homes (not_business_buyers), never only \
-"companies", "clients", "customers", "businesses" or "manufacturers", never \
-the company's own industry (PROSPECT.industry). If no business type is clear, \
-leave buyers, buyer and role "".
+plural, at most 3 words ("<type of business>s"). Take it from the evidence when \
+it names who buys. When it does not, name the ONE type of business that most \
+commonly USES the product in LEAD_FACT: who uses it, not who resells it, and \
+specific ("<kind> plants", never only plants, units, dealers, distributors, \
+retailers, brands, shops, firms, offices, outlets, suppliers, traders or \
+factories). A company type, never a person or job title: never one of \
+buyer_roles, never ending in one of person_words. Never people or homes \
+(not_business_buyers), never only "companies", "clients", "customers", \
+"businesses" or "manufacturers", never the company's own industry \
+(PROSPECT.industry). Leave buyers, buyer and role "" only when the product is \
+for consumers (then for_consumers "yes") or no business type fits.
+for_consumers: "yes" only when the product is bought by consumers or homes, \
+not businesses; else "".
 buyer: the singular of buyers, the same words ("<type of business>").
 role: the person at those buyers who decides on buying THIS company's product: \
-exactly one of buyer_roles, never the same as buyers. Choose by the product: \
-software for payroll, attendance or staff -> the HR role; machines, parts, \
-spares or materials for a plant -> the plant or purchase role; IT products -> \
-the IT role.
+exactly one of buyer_roles (as written there), never the same as buyers. \
+Choose by the product: software for payroll, attendance or staff -> the HR \
+role; machines, parts, spares or materials for a plant -> the plant or \
+purchase role; IT products -> the IT role.
 product: what the company sells, at most 3 words, as the evidence says it.
 new_site: only when the evidence names a new plant, unit, line or capacity \
 ("new <place> plant"); else "".
@@ -113,6 +121,7 @@ BLANK_NAMES = (
     "customer_count",
     "main_city",
     "evidence_place",
+    "for_consumers",
 )
 FILL_SCHEMA: dict[str, Any] = {
     "name": "first_email_blanks",
@@ -137,6 +146,7 @@ class Blanks:
     customer_count: str = ""
     main_city: str = ""
     evidence_place: str = ""
+    for_consumers: str = ""
 
     def as_tags(self) -> dict[str, str]:
         """For tags (4096-byte column): each blank cut to 160 characters."""
@@ -148,9 +158,12 @@ def parse_blanks(content: object) -> Blanks:
         data = json.loads(content) if isinstance(content, str) else None
     except ValueError as exc:
         raise MalformedOutput("blanks output was not understood") from exc
-    if not isinstance(data, dict) or not all(n in data for n in BLANK_NAMES):
+    # for_consumers (e2-8) may be missing: "" (an output of an older prompt).
+    if not isinstance(data, dict) or not all(
+        n in data for n in BLANK_NAMES if n != "for_consumers"
+    ):
         raise MalformedOutput("blanks output was not understood")
-    values = {name: _one_line(str(data[name]))[:300] for name in BLANK_NAMES}
+    values = {name: _one_line(str(data.get(name, "")))[:300] for name in BLANK_NAMES}
     return Blanks(**values)
 
 
@@ -174,6 +187,20 @@ _GENERIC_BUYER_STEMS = frozenset(
     "business manufacturers manufacturer makers maker firms firm buyers buyer "
     "organisations organizations enterprises industries industry units suppliers "
     "supplier decision makers people others".split()
+)
+# Too general alone when the buyer is inferred: "plants", "dealers" (e2-8).
+_VAGUE_BUYERS = frozenset(
+    "plant unit dealer distributor retailer brand shop firm office outlet supplier "
+    "trader factory company client customer business manufacturer maker".split()
+)
+# Ordinary words a line may start with before a firm's name ("Every PressureJet
+# pump", "Our Plunger Pumps"): never part of the name (e2-8).
+_ORDINARY_START = (
+    frozenset(
+        "every each all any our the at why with what how who when where this these "
+        "those that your we a an for from in on by to of and welcome about".split()
+    )
+    | STOPWORDS
 )
 # Nouns after a number that never count customers.
 _NOT_CUSTOMER_NOUNS = frozenset(
@@ -330,6 +357,11 @@ def name_conflict(lead_company: str, site_lines: Sequence[str]) -> str | None:
             candidates.append(m.group(1))
         candidates += [m.group(1) for m in _LEGAL_NAME_RE.finditer(line)]
     for candidate in candidates:
+        # "Every PressureJet": a sentence's ordinary first words are no name.
+        parts = candidate.split()
+        while parts and parts[0].lower() in _ORDINARY_START:
+            parts = parts[1:]
+        candidate = " ".join(parts)
         words = _name_words(short_company(candidate.strip()))
         if not words or not (set(words) & set(lead)) - common:
             continue
@@ -410,6 +442,9 @@ def _counted(n: _Number) -> tuple[str, ...]:
             break
         phrase.append(word)
     if any(w in _NOT_CUSTOMER_NOUNS for w in phrase):
+        return ()
+    # "2000+ customers globally": customers are no one buyer type (e2-8).
+    if phrase and _stem(phrase[0]) in _GENERIC_BUYER_STEMS:
         return ()
     return tuple(phrase)
 
@@ -531,10 +566,23 @@ def _not_business(value: str, phrase: str) -> bool:
     return bool(words and target) and target in (_stems(value), {_stem(words[-1])})
 
 
+def buyers_inferred(blanks: Blanks, ctx: FillContext) -> bool:
+    """The buyers type is not in the evidence: the AI inferred it from the
+    product, so it is never written as an existing customer (e2-8)."""
+    specific = _content_stems(blanks.buyers) - _GENERIC_BUYER_STEMS
+    return bool(blanks.buyers) and not specific & _content_stems(ctx.evidence)
+
+
 def buyer_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
     if not blanks.buyers and not blanks.buyer:
-        # The model found no clear buyer type: an approved email, no retry.
-        return [(NO_BUYER, "no buyer type is clear.")]
+        # One retry unless the product is for consumers (_build_first).
+        return [
+            (
+                NO_BUYER,
+                "buyers is empty: name the ONE type of business that most commonly "
+                "uses this product.",
+            )
+        ]
     out: list[tuple[str, str]] = []
     pairs = (("buyers", blanks.buyers), ("buyer", blanks.buyer))
     for label, value in pairs:
@@ -590,26 +638,36 @@ def buyer_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
                 f"'{blanks.buyers}' is their own industry, not who buys.",
             )
         )
-    if (
-        ctx.fact_type not in INFER_BUYERS
-        and specific
-        and not (specific & _content_stems(ctx.evidence))
-    ):
+    vague = {_singular(w) for w in _words(blanks.buyers)} <= _VAGUE_BUYERS
+    if specific and vague and buyers_inferred(blanks, ctx):
         out.append(
             (
-                "buyers_not_in_evidence",
-                f"'{blanks.buyers}' is not in the evidence: use its buyer type.",
+                "buyers_vague",
+                f"'{blanks.buyers}' is too general: name the specific type of "
+                "business that uses this product.",
             )
         )
     return out
 
 
-def other_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
+def role_of(role: str, roles: Sequence[str]) -> str:
+    """The buyer_roles form of a role: "IT head" or "it heads" -> "IT heads"."""
+    want = [_singular(w) for w in _words(role)]
+    return next((r for r in roles if [_singular(w) for w in _words(r)] == want), role)
+
+
+def role_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
     if ctx.roles and _norm(blanks.role) not in {_norm(r) for r in ctx.roles}:
-        out.append(
+        return [
             ("role_not_allowed", f"role '{blanks.role}' must be one of buyer_roles.")
-        )
+        ]
+    return []
+
+
+def optional_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
+    """Checks of product, new_site and customer_count: a failing one is emptied
+    (build), never a rejected email (e2-8)."""
+    out: list[tuple[str, str]] = []
     evidence = _stems(ctx.evidence)
     if blanks.product and (
         len(blanks.product.split()) > 3 or not _stems(blanks.product) <= evidence
@@ -668,14 +726,30 @@ def customer_count_of(blanks: Blanks, ctx: FillContext) -> _Number | None:
     return None
 
 
+_OPTIONAL_BLANK = {
+    "product_not_in_evidence": "product",
+    "new_site_not_in_evidence": "new_site",
+    "new_site_not_new": "new_site",
+    "count_not_customers": "customer_count",
+}
+
+
+def drop_optional(blanks: Blanks, ctx: FillContext) -> tuple[Blanks, tuple[str, ...]]:
+    """The blanks with every failing optional blank emptied, and the codes."""
+    codes = tuple(dict.fromkeys(code for code, _ in optional_problems(blanks, ctx)))
+    emptied = {_OPTIONAL_BLANK[code]: "" for code in codes}
+    return replace(blanks, **emptied), codes
+
+
 def blank_problems(blanks: Blanks, ctx: FillContext) -> list[tuple[str, str]]:
+    """Problems of the required blanks: fact, buyer, buyers and role."""
     buyers = buyer_problems(blanks, ctx)
     if buyers and buyers[0][0] == NO_BUYER:
-        return buyers  # an approved email either way: the other blanks do not matter
+        return buyers  # the other blanks do not matter without a buyer
     return [
         *fact_problems(blanks.fact, ctx),
         *buyers,
-        *other_problems(blanks, ctx),
+        *role_problems(blanks, ctx),
     ]
 
 
@@ -708,6 +782,19 @@ def values_of(blanks: Blanks, ctx: FillContext) -> dict[str, str]:
         place = blanks.main_city.strip()
     elif ctx.state.strip() and _place_shape(ctx.state.strip()):
         place = ctx.state.strip()
+    # The lead's state is no city (3C, 4A); Chandigarh or Delhi as the lead's
+    # city is (e2-8).
+    state_place = bool(
+        place
+        and _norm(place) == _norm(ctx.state)
+        and not set(_words(place)) <= set(_words(ctx.city))
+    )
+    if state_place:
+        covered = ""
+    new_site = blanks.new_site.strip()
+    if buyers_inferred(blanks, ctx):
+        # Inferred buyers are never existing customers: no 1x, 2A or 3C (e2-8).
+        covered = new_site = ""
 
     count = customer_count_of(blanks, ctx) if blanks.customer_count else None
     shown = next_count = ""
@@ -728,13 +815,14 @@ def values_of(blanks: Blanks, ctx: FillContext) -> dict[str, str]:
         "a_buyer": f"{_article(buyer)} {buyer}" if buyer else "",
         "role": blanks.role.strip(),
         "product": blanks.product.strip(),
-        "new_site": blanks.new_site.strip(),
+        "new_site": new_site,
         "customer_count": shown,
         "count": shown,
         "next_count": next_count,
         "company": short_company(ctx.company),
         "place": place,
         "covered_place": covered,
+        "state_place": "yes" if state_place else "",
     }
 
 
@@ -758,9 +846,12 @@ def ranked_templates(
     recent: Sequence[RecentEmail],
     company: str,
     reach_fact: bool = False,
+    product_fact: bool = True,
 ) -> list[Any]:
     """The fillable templates, best first: the lead fact's type first, then
-    CUSTOMERS (a valid count) -> REACH (only with a REACH fact) -> OFFERING;
+    CUSTOMERS (a valid count) -> REACH (only with a REACH fact) -> OFFERING
+    (only with a fact that names the product; CITY_TEMPLATES never with a state
+    as the place);
     within a type, not one a colleague at the same company got, then the least
     recently used in the workspace, ties to the first listed."""
     key = company_key(company)
@@ -780,7 +871,11 @@ def ranked_templates(
         usable = [
             (i, t)
             for i, t in enumerate(templates)
-            if kind in t.types and fillable(t, values) and t not in out
+            if kind in t.types
+            and fillable(t, values)
+            and t not in out
+            and (product_fact or not set(t.types) & INFER_BUYERS)
+            and not (values.get("state_place") and t.key in CITY_TEMPLATES)
         ]
         usable.sort(key=lambda x: (x[1].key in colleagues, -last_use(x[1]), x[0]))
         out += [t for _, t in usable]
@@ -794,8 +889,11 @@ def pick_template(
     recent: Sequence[RecentEmail],
     company: str,
     reach_fact: bool = False,
+    product_fact: bool = True,
 ) -> Any | None:
-    ranked = ranked_templates(templates, fact_type, values, recent, company, reach_fact)
+    ranked = ranked_templates(
+        templates, fact_type, values, recent, company, reach_fact, product_fact
+    )
     return ranked[0] if ranked else None
 
 
@@ -843,6 +941,8 @@ class Built:
     template_key: str | None = None
     subject: str = ""
     paragraphs: tuple[str, ...] = ()
+    # Optional blanks emptied by a failed check (e2-8): for tags only.
+    dropped: tuple[str, ...] = ()
 
     @property
     def codes(self) -> list[str]:
@@ -855,18 +955,28 @@ def build(
     templates: Sequence[Any],
     recent: Sequence[RecentEmail],
 ) -> Built:
-    """Check the blanks, pick a template, fill it and check the result."""
+    """Check the blanks (a failing optional one is emptied), pick a template,
+    fill it and check the result."""
+    blanks = replace(blanks, role=role_of(blanks.role, ctx.roles))
+    blanks, dropped = drop_optional(blanks, ctx)
     problems = blank_problems(blanks, ctx)
     if problems:
-        return Built(blanks, tuple(problems))
+        return Built(blanks, tuple(problems), dropped=dropped)
     values = values_of(blanks, ctx)
     ranked = ranked_templates(
-        templates, ctx.fact_type, values, recent, ctx.company, ctx.reach_fact
+        templates,
+        ctx.fact_type,
+        values,
+        recent,
+        ctx.company,
+        ctx.reach_fact,
+        names_product(ctx.source),
     )
     if not ranked:
         return Built(
             blanks,
             (("no_template", "no approved first email fits these blanks."),),
+            dropped=dropped,
         )
     # The best template whose filled email passes; else the best one's problems.
     first: Built | None = None
@@ -878,6 +988,7 @@ def build(
             template.key,
             subject,
             paragraphs,
+            dropped,
         )
         if not built.problems:
             return built

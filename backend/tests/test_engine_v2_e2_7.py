@@ -236,14 +236,15 @@ def test_a_true_singular_passes(buyer: str, buyers: str) -> None:
     assert "buyer_not_singular" not in _codes(blanks, PRESSUREJET)
 
 
-def test_no_clear_buyer_is_an_approved_email_without_a_retry() -> None:
+def test_no_clear_buyer_twice_is_an_approved_email() -> None:
+    # e2-8: an empty buyer gets one retry (no retry only for consumers).
     assert _lead("offering-no-buyer").type == "OFFERING"
     empty = _blanks(
         fact="Shah Steel Traders supplies stainless steel sheets, pipes and fittings.",
         product="stainless steel sheets",
     )
-    outcome, model = _run("offering-no-buyer", empty)
-    assert model.count("first_email_blanks") == 1 and outcome.tags["rewrites"] == 0
+    outcome, model = _run("offering-no-buyer", empty, empty)
+    assert model.count("first_email_blanks") == 2 and outcome.tags["rewrites"] == 1
     assert outcome.kind == "GENERATED" and outcome.failure_codes == ()
     assert outcome.tags["approved_why"] == "blanks_rejected"
     assert outcome.tags["rejected_codes"] == ["no_buyer"]
@@ -262,8 +263,8 @@ def test_the_prompt_has_no_example_the_model_copies() -> None:
     ):
         assert copied not in FILL_SYSTEM_PROMPT, copied
     assert "never copy words from these instructions" in FILL_SYSTEM_PROMPT
-    assert "really buy and use the product in LEAD_FACT" in FILL_SYSTEM_PROMPT
-    assert 'leave buyers, buyer and role ""' in FILL_SYSTEM_PROMPT
+    assert "most commonly USES the product in LEAD_FACT" in FILL_SYSTEM_PROMPT
+    assert 'Leave buyers, buyer and role "" only when' in FILL_SYSTEM_PROMPT
     assert "person_words" in FILL_SYSTEM_PROMPT
 
 

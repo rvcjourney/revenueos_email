@@ -12,6 +12,7 @@ sending, no web fetch: only the model calls cost money, and each engine stops at
     cd backend          # in the worker-personalization container: /app/backend
     python -m app.modules.personalization.dry_run --out /tmp/dry_run.json
     python -m app.modules.personalization.dry_run --engine v2 --limit 5
+    python -m app.modules.personalization.dry_run --engine v2 --only live-
     python -m app.modules.personalization.dry_run --check-models \
         --writer-model gpt-5.4-mini
 
@@ -425,6 +426,14 @@ def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def select(
+    prospects: Sequence[dict[str, Any]], only: str | None, limit: int | None
+) -> list[dict[str, Any]]:
+    """The fixtures to run: ids starting with `only`, then the first `limit`."""
+    chosen = [p for p in prospects if not only or p["id"].startswith(only)]
+    return chosen[:limit] if limit else chosen
+
+
 def _priced(model: str, prices: Mapping[str, Any]) -> bool:
     return any(model.startswith(key) for key in prices)
 
@@ -439,6 +448,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--judge-model", help="default: the v2 judge model setting")
     parser.add_argument("--limit", type=int, help="only the first N fixtures")
+    parser.add_argument(
+        "--only", help="only the fixtures whose id starts with this (e.g. live-)"
+    )
     parser.add_argument(
         "--writer-max-tokens",
         type=int,
@@ -500,7 +512,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     product, prospects = load(args.fixtures)
-    prospects = prospects[: args.limit] if args.limit else prospects
+    prospects = select(prospects, args.only, args.limit)
+    if not prospects:
+        print(f"No fixture id starts with '{args.only}'.")
+        return 2
     report: dict[str, Any] = {}
     writer, judge = model(writer_model), model(judge_model)
     try:
